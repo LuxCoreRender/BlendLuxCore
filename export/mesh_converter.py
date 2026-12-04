@@ -55,6 +55,7 @@ BLC_TIME_STAGES=1 (per-stage timings in the log).
 """
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from time import time
@@ -376,6 +377,52 @@ def define_submeshes(luxcore_scene, payloads):
     return caches.exported_data.ExportedMesh(mesh_definitions)
 
 
+def get_proxy_path(obj):
+    """Get the absolute path of the object's proxy file.
+
+    Returns None if the object doesn't use a proxy or if the file is missing
+    (the Blender mesh is exported in this case).
+    """
+    if not (obj.luxcore.use_proxy and obj.luxcore.proxy_path):
+        return None
+    # library= makes relative ("//...") paths of linked objects resolve against
+    # the .blend file they were linked from
+    path = bpy.path.abspath(obj.luxcore.proxy_path, library=obj.original.library)
+    return path if os.path.isfile(path) else None
+
+
+def convert_proxy(proxy_path, mesh_key, luxcore_scene):
+    """Define the PLY file(s) of a proxy in the LuxCore scene.
+
+    If the filename ends in a 3-digit material index (e.g. "tree007.ply"), the
+    other files of the same series are used for the other material slots. This
+    is the naming scheme of the proxy operators and of LuxCore's filesaver.
+    """
+    directory, filename = os.path.split(proxy_path)
+    # Exactly 3 digits: more would swallow digits of the object name, e.g.
+    # "Cube.006" + "001" must give material index 1, not 6001
+    pattern = re.compile(r"(.*)(\d{3})\.ply", re.IGNORECASE)
+    parts = {}
+    if match := pattern.fullmatch(filename):
+        for entry in os.listdir(directory):
+            entry_match = pattern.fullmatch(entry)
+            if entry_match and entry_match[1] == match[1]:
+                parts[int(entry_match[2])] = os.path.join(directory, entry)
+    else:
+        parts[0] = proxy_path
+
+    props = pyluxcore.Properties()
+    mesh_definitions = []
+    for mat_index, part_path in sorted(parts.items()):
+        name = f"{mesh_key}_{mat_index:03d}"
+        prefix = f"scene.shapes.{name}."
+        props.Set(pyluxcore.Property(prefix + "type", "mesh"))
+        props.Set(pyluxcore.Property(prefix + "ply", part_path))
+        mesh_definitions.append((name, mat_index, mat_index))
+    luxcore_scene.Parse(props)
+    return caches.exported_data.ExportedMesh(mesh_definitions, is_grouped=False)
+
+
 def convert(
     obj,
     mesh_key,
@@ -388,6 +435,9 @@ def convert(
 ):
     """Convert one object: extract (main thread), compute, define."""
     start_time = time()
+
+    if proxy_path := get_proxy_path(obj):
+        return convert_proxy(proxy_path, mesh_key, luxcore_scene)
 
     if (data := extract_mesh_data(obj, depsgraph)) is None:
         return None

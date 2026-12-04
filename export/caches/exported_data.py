@@ -8,8 +8,11 @@ class ExportedPart:
 
 
 class ExportedMesh:
-    def __init__(self, mesh_definitions):
+    def __init__(self, mesh_definitions, is_grouped=True):
         self.mesh_definitions = mesh_definitions
+        # True if the submeshes are grouped in one LuxCore Shape, named after
+        # the mesh key. False if each of them is a separate Shape (proxies)
+        self.is_grouped = is_grouped
 
 
 class ExportedData:
