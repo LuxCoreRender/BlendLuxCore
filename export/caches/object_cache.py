@@ -1,4 +1,5 @@
 import bpy
+import hashlib
 import os
 from array import array
 from functools import lru_cache
@@ -380,6 +381,8 @@ class ObjectCache2:
                 continue
             if not dg_obj_instance.show_self:
                 continue
+            if mesh_converter.get_proxy_path(obj):
+                continue  # nothing to convert, the main loop defines the proxy
             # Copy the matrix into a plain numpy array here in the main
             # thread: reading a live depsgraph Matrix from a worker thread
             # would crash
@@ -563,6 +566,10 @@ class ObjectCache2:
         #         print(key, "mesh is None")
 
     def _get_mesh_key(self, obj, use_instancing, is_viewport_render=True):
+        # The geometry of a proxy is defined by its file, not by obj.data
+        if proxy_path := mesh_converter.get_proxy_path(obj):
+            return "proxy_" + hashlib.md5(proxy_path.encode("utf-8")).hexdigest()
+
         # Important: we need the data of the original object, not the evaluated one.
         # The instancing state has to be part of the key because a non-instanced mesh
         # has its transformation baked-in and can't be used by other instances.
@@ -781,9 +788,18 @@ class ObjectCache2:
     ):
         transform = dg_obj_instance.matrix_world
 
+        has_proxy = mesh_converter.get_proxy_path(obj) is not None
+        if obj.luxcore.use_proxy and obj.luxcore.proxy_path and not has_proxy:
+            LuxCoreErrorLog.add_warning(
+                f"Proxy file not found, using the Blender mesh: {obj.luxcore.proxy_path}",
+                obj_name=obj.name,
+            )
+
         # Objects with displacement in the node tree are instanced to avoid discrepancies between viewport and final render
+        # Proxy files are in local space, so proxies always need the object transform, too
         use_instancing = (
             is_viewport_render
+            or has_proxy
             or dg_obj_instance.is_instance
             or utils.can_share_mesh(obj.original)
             or (
@@ -841,7 +857,11 @@ class ObjectCache2:
 
             grouped = not loaded_from_cache
             if grouped:
-                multi_submesh = len(exported_mesh.mesh_definitions) > 1
+                # Proxies are not grouped: each part needs its own chain
+                is_grouped = exported_mesh.is_grouped
+                multi_submesh = (
+                    is_grouped and len(exported_mesh.mesh_definitions) > 1
+                )
                 n_distinct = len({id(nt) for nt in node_trees if nt is not None})
                 # id(node_tree) -> (input_name, result shape name)
                 chain_results = {}
@@ -853,14 +873,16 @@ class ObjectCache2:
                     node_tree = node_trees[idx]
                     shape = shape_name
                     if node_tree is not None:
-                        key = id(node_tree)
+                        key = id(node_tree) if is_grouped else idx
                         if key not in chain_results:
                             warn_about_missing_uvs(obj, node_tree)
                             # Name the chain after the object Shape (the mesh
                             # key) when there is a single node tree, else after
                             # the first submesh using this tree (unique names)
                             input_name = (
-                                str(mesh_key) if n_distinct == 1 else shape_name
+                                str(mesh_key)
+                                if is_grouped and n_distinct == 1
+                                else shape_name
                             )
                             chain_results[key] = (
                                 input_name,
@@ -994,6 +1016,7 @@ class ObjectCache2:
                                                 shape = (
                                                     result
                                                     if n_defs == 1
+                                                    or not exported_mesh.is_grouped
                                                     else f"{result}i{i}"
                                                 )
 
