@@ -12,8 +12,14 @@ def create_props(prefix, definitions):
     """
     props = pyluxcore.Properties()
 
-    for key, value in definitions.items():
-        props.Set(pyluxcore.Property(prefix + key, value))
+    if hasattr(pyluxcore.Properties, "SetAll"):
+        # One C++ call for the whole dict: the per-key props.Set(Property(...))
+        # loop costs ~20us per entry, which dominates for objects exported as
+        # hundreds of thousands of submesh parts (one object entry per part)
+        props.SetAll({prefix + key: value for key, value in definitions.items()})
+    else:
+        for key, value in definitions.items():
+            props.Set(pyluxcore.Property(prefix + key, value))
 
     return props
 
