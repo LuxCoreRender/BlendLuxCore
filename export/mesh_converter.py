@@ -245,6 +245,15 @@ _DEFINE_MESHES_EXT = _DEFINE_SHAPE_EXT or hasattr(pyluxcore.Scene, "DefineMeshes
 # kwarg/key used to group submeshes into one Shape
 _SHAPE_NAME_KWARG = "shape_name" if _DEFINE_EXT_HAS_SHAPE_NAME else "submesh_name"
 _DEFINE_SHAPE_EXT_BATCH = "DefineShapeExt" if _DEFINE_SHAPE_EXT else "DefineMeshesExt"
+# Columnar compute+define (one flat dict of concatenated buffers instead of
+# one dict per submesh, accepted by Scene.DefineShapeExt): avoids a pybind
+# round-trip per submesh in both directions, which dominates for objects
+# exported as hundreds of thousands of submesh parts
+_COMPUTE_COLUMNAR = (
+    _compute_submeshes_c is not None
+    and "columnar" in (_compute_submeshes_c.__doc__ or "")
+)
+_USE_COLUMNAR = _COMPUTE_COLUMNAR and _DEFINE_MESHES_EXT and _DEFINE_EXT_HAS_TRI_AOV
 
 
 def _compute_lux_shape(data, shape_name, transform, is_viewport_render, use_instancing,
@@ -284,29 +293,53 @@ def _compute_lux_shape(data, shape_name, transform, is_viewport_render, use_inst
             [[transform[i][j] for j in range(4)] for i in range(4)],
             dtype=np.float32,
         )
-    payloads, info = _compute_submeshes_c(
-        data["vertex_points"],
-        data["loop_vertices"],
-        data["loop_normals"],
-        data["triangle_loops"],
-        data["loop_triangle_materials"],
-        data["loop_uvs"],
-        [colors for colors, _domain in data["color_attrs"]],
-        [domain for _colors, domain in data["color_attrs"]],
-        data["edge_verts"],
-        data["edge_crease"],
-        xform,
-        is_viewport_render,
-        use_instancing,
-        True,  # share_points: submeshes always share the root point buffer
-        str(shape_name),
-    )
+    if _USE_COLUMNAR:
+        payloads, info = _compute_submeshes_c(
+            data["vertex_points"],
+            data["loop_vertices"],
+            data["loop_normals"],
+            data["triangle_loops"],
+            data["loop_triangle_materials"],
+            data["loop_uvs"],
+            [colors for colors, _domain in data["color_attrs"]],
+            [domain for _colors, domain in data["color_attrs"]],
+            data["edge_verts"],
+            data["edge_crease"],
+            xform,
+            is_viewport_render,
+            use_instancing,
+            True,  # share_points: submeshes always share the root point buffer
+            str(shape_name),
+            columnar=True,
+        )
+    else:
+        payloads, info = _compute_submeshes_c(
+            data["vertex_points"],
+            data["loop_vertices"],
+            data["loop_normals"],
+            data["triangle_loops"],
+            data["loop_triangle_materials"],
+            data["loop_uvs"],
+            [colors for colors, _domain in data["color_attrs"]],
+            [domain for _colors, domain in data["color_attrs"]],
+            data["edge_verts"],
+            data["edge_crease"],
+            xform,
+            is_viewport_render,
+            use_instancing,
+            True,  # share_points: submeshes always share the root point buffer
+            str(shape_name),
+        )
     if shape_name is not None:
         # Group all submeshes of this object into one LuxCore Shape handle
         # (named shape_name) sharing the root point buffer
-        for payload in payloads:
-            payload[_SHAPE_NAME_KWARG] = shape_name
-    emit(f"Exporting '{shape_name}' - {len(payloads)} submesh(es)")
+        if isinstance(payloads, dict):
+            payloads["shape_name"] = str(shape_name)
+        else:
+            for payload in payloads:
+                payload[_SHAPE_NAME_KWARG] = shape_name
+    n_submeshes = len(payloads["names"]) if isinstance(payloads, dict) else len(payloads)
+    emit(f"Exporting '{shape_name}' - {n_submeshes} submesh(es)")
     emit(f"- {info['num_points']} welded points (shared between submeshes), "
          f"from {info['num_raw']} raw vertices")
     emit(f"- {len(data['loop_uvs'])} uv layer(s)" if len(data['loop_uvs']) != 1
@@ -328,6 +361,20 @@ def _define_lux_shape(luxcore_scene, payloads):
     Returns the ExportedMesh with the per-submesh material definitions.
     """
     mesh_definitions = []
+    if isinstance(payloads, dict) and payloads.get("columnar") and _DEFINE_MESHES_EXT:
+        # Columnar batch (from compute_submeshes_c(columnar=True)): one C++
+        # call parsing a single flat dict; per-submesh arrays are zero-copy
+        # views into the flat buffers. The per-triangle material slot AOV is
+        # taken from the per-submesh slots array on the C++ side.
+        if _DEFINE_EXT_HAS_TRI_AOV:
+            payloads["tri_aov_index"] = MATERIAL_TRI_AOV_INDEX
+        getattr(luxcore_scene, _DEFINE_SHAPE_EXT_BATCH)(payloads)
+        names = payloads["names"]
+        mats = payloads["mats"].tolist()
+        slots = payloads["slots"].tolist()
+        for n, m, s in zip(names, mats, slots):
+            mesh_definitions.append((n, m, s))
+        return caches.exported_data.ExportedMesh(mesh_definitions)
     if _DEFINE_MESHES_EXT:
         # Batch path: all submeshes of this object defined in one C++ call
         batch = []
