@@ -31,6 +31,13 @@ class ExportedObject(ExportedData):
         # submeshes of an object whose shape tree subdivides the shared
         # envelope) are redundant and merged into a single part.
         seen_parts = set()
+        # Parallel name lists (same order as self.parts): used by the bulk
+        # Properties.SetObjects C++ call in set_scene_props(), avoiding a
+        # per-part Python loop when the object has hundreds of thousands of
+        # submesh parts
+        self.obj_names = []
+        self.shape_names = []
+        self.mat_names = []
         for i, (mesh_def, mat_name) in enumerate(zip(mesh_definitions, mat_names)):
             shape_name, mat_index = mesh_def[0], mesh_def[1]
             if (shape_name, mat_name) in seen_parts:
@@ -39,6 +46,36 @@ class ExportedObject(ExportedData):
             obj_name = lux_name_base + str(mat_index) + "_" + str(i)
 
             self.parts.append(ExportedPart(obj_name, shape_name, mat_name))
+            self.obj_names.append(obj_name)
+            self.shape_names.append(shape_name)
+            self.mat_names.append(mat_name)
+
+    def set_scene_props(self, scene_props):
+        """Write this object's per-part properties into scene_props.
+
+        Uses the bulk Properties.SetObjects C++ call when available (one
+        locked pass for all parts, the transform converted only once);
+        falls back to get_props()+Set() on older pyluxcore builds.
+        """
+        set_objects = getattr(scene_props, "SetObjects", None)
+        if set_objects is not None:
+            ids = [self.obj_id] * len(self.obj_names) if self.obj_id != -1 else []
+            transformation = (
+                utils.luxutils.matrix_to_list(self.transform)
+                if self.transform is not None
+                else []
+            )
+            set_objects(
+                "scene.objects.",
+                self.obj_names,
+                self.shape_names,
+                self.mat_names,
+                not self.visible_to_camera,
+                ids,
+                transformation,
+            )
+        else:
+            scene_props.Set(self.get_props())
 
     def get_props(self):
         prefix = "scene.objects."

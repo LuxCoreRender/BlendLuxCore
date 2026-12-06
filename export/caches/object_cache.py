@@ -308,6 +308,9 @@ class Duplis:
         self.exported_obj = exported_obj
         self.matrices = array("f", [])
         self.object_ids = array("I", [])
+        # Raw (4,4) matrices collected during first_run; flattened into
+        # self.matrices in one C++ call after the loop (see first_run)
+        self.matrix_list = []
 
     def get_count(self):
         return len(self.object_ids)
@@ -416,6 +419,10 @@ class ObjectCache2:
             for obj_key, result in zip(job_obj_keys, prefetched_results):
                 self._prefetched_meshes[obj_key] = result
 
+        # Bulk matrix flattening for the dupli instances below: one C++ call
+        # for all the matrices instead of one pybind call per instance
+        bulk_matrices = getattr(pyluxcore, "BlenderMatrices4x4ToFlatList", None)
+
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
 
@@ -449,13 +456,22 @@ class ObjectCache2:
                         if obj_id == -1:
                             obj_id = dg_obj_instance.random_id & 0xFFFFFFFE
                         duplis.object_ids.append(obj_id)
-                        # We need a copy of matrix_world here, not sure why, but if we don't
-                        # make a copy, we only get an identity matrix in C++
-                        duplis.matrices.extend(
-                            pyluxcore.BlenderMatrix4x4ToList(
-                                dg_obj_instance.matrix_world.copy()
+                        if bulk_matrices is not None:
+                            # Collect the matrix as a numpy array now (reading a
+                            # live depsgraph Matrix later would give identity);
+                            # all matrices are flattened in one C++ call after
+                            # the loop
+                            duplis.matrix_list.append(
+                                np.array(dg_obj_instance.matrix_world, dtype=np.float32)
                             )
-                        )
+                        else:
+                            # We need a copy of matrix_world here, not sure why, but if we don't
+                            # make a copy, we only get an identity matrix in C++
+                            duplis.matrices.extend(
+                                pyluxcore.BlenderMatrix4x4ToList(
+                                    dg_obj_instance.matrix_world.copy()
+                                )
+                            )
                 except KeyError:
                     if engine:
                         if engine.test_break():
@@ -513,6 +529,14 @@ class ObjectCache2:
                     engine,
                 )
 
+        if bulk_matrices is not None:
+            for duplis in instances.values():
+                if duplis is None or not duplis.matrix_list:
+                    continue
+                flat = bulk_matrices(np.array(duplis.matrix_list, dtype=np.float32))
+                duplis.matrices.frombytes(flat.tobytes())
+                duplis.matrix_list = None
+
         log(f"Mesh export finished in {time() - mesh_export_t0:.3f}s")
 
         # self._debug_info()
@@ -541,8 +565,16 @@ class ObjectCache2:
                 continue
 
             if batch_duplicate is not None:
+                exported_obj = duplis.exported_obj
+                src_names = exported_obj.obj_names
+                if len(exported_obj.parts) != len(src_names):
+                    # Parts appended after construction (e.g. hair) are not
+                    # in the parallel name lists yet
+                    src_names = src_names + [
+                        part.lux_obj for part in exported_obj.parts[len(src_names):]
+                    ]
                 batch_duplicate(
-                    [part.lux_obj for part in duplis.exported_obj.parts],
+                    src_names,
                     "dupli",
                     duplis.get_count(),
                     duplis.matrices,
@@ -686,7 +718,11 @@ class ObjectCache2:
                         view_layer,
                     )
                 if exported_stuff:
-                    props = exported_stuff.get_props()
+                    # Bulk path: write the per-part object properties directly
+                    # into scene_props (one C++ call) instead of building an
+                    # intermediate Properties and merging it per object
+                    exported_stuff.set_scene_props(scene_props)
+                    props = None
             elif obj.type == "LIGHT":
                 props, exported_stuff = light.convert_light(
                     exporter,
@@ -778,7 +814,8 @@ class ObjectCache2:
                     )
 
         if exported_stuff:
-            scene_props.Set(props)
+            if props is not None:
+                scene_props.Set(props)
             self.exported_objects[obj_key] = exported_stuff
 
         return exported_stuff
@@ -845,18 +882,28 @@ class ObjectCache2:
             # multi-submesh result is referenced as "<result>i<idx>"
             # (single submesh: "<result>").
             node_trees = []
+            # Export each distinct material index only once (the memoized
+            # export_material result is identical for repeated indices): one
+            # scene_props.Set per unique material instead of one pybind call
+            # per submesh part
+            mat_index_memo = {}
             for mesh_def in exported_mesh.mesh_definitions:
                 mat_index = mesh_def[1]
-                lux_mat_name, mat_props, node_tree = export_material(
-                    obj, mat_index, exporter, depsgraph, is_viewport_render,
-                    memo=self._mat_memo,
-                )
-                scene_props.Set(mat_props)
-                mat_names.append(lux_mat_name)
-                node_trees.append(node_tree)
+                entry = mat_index_memo.get(mat_index)
+                if entry is None:
+                    entry = export_material(
+                        obj, mat_index, exporter, depsgraph, is_viewport_render,
+                        memo=self._mat_memo,
+                    )
+                    scene_props.Set(entry[1])
+                    mat_index_memo[mat_index] = entry
+                mat_names.append(entry[0])
+                node_trees.append(entry[2])
 
             grouped = not loaded_from_cache
-            if grouped:
+            # Without any node tree the loop below only rewrites each
+            # mesh_def in place with unchanged values: skip it entirely
+            if grouped and any(nt is not None for nt in node_trees):
                 multi_submesh = len(exported_mesh.mesh_definitions) > 1
                 n_distinct = len({id(nt) for nt in node_trees if nt is not None})
                 # id(node_tree) -> (input_name, result shape name)
