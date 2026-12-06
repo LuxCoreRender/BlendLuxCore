@@ -525,6 +525,12 @@ class ObjectCache2:
         """
         start_time = time()
 
+        # One batch call per dupli group when the pyluxcore build supports it:
+        # a per-part DuplicateObject loop costs one pybind call per part, which
+        # dominates for objects exported as hundreds of thousands of submesh
+        # parts. The destination names are unchanged (src + "dupli" + index).
+        batch_duplicate = getattr(luxcore_scene, "DuplicateObjects", None)
+
         for duplis in instances.values():
             if duplis is None:
                 # If duplis is None, then a non-exportable object like a curve with zero faces is being duplicated
@@ -532,6 +538,16 @@ class ObjectCache2:
 
             if duplis.get_count() == 0:
                 # Only one instance was created (and is already present in the luxcore_scene), nothing to duplicate
+                continue
+
+            if batch_duplicate is not None:
+                batch_duplicate(
+                    [part.lux_obj for part in duplis.exported_obj.parts],
+                    "dupli",
+                    duplis.get_count(),
+                    duplis.matrices,
+                    duplis.object_ids,
+                )
                 continue
 
             for part in duplis.exported_obj.parts:
