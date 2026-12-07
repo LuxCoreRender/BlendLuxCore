@@ -35,9 +35,10 @@ Both run the same 3-phase pipeline per object:
    always share one welded point buffer (the root shape): the C++ subdivision
    envelope and all shape modifiers (merge on distance, displacement, ...)
    rely on seeing the whole object's points.
-3. _define_lux_shape() -- build and insert the meshes into the LuxCore scene,
-   batched via Scene.DefineShapeExt when available (one GIL release + one
-   mesh-def mutex acquisition per object), else one DefineMeshExt per submesh.
+3. _define_lux_shape() -- build and insert the meshes into the LuxCore scene:
+   one call to Scene.DefineShapeExt with the columnar payload dict (one GIL
+   release + one mesh-def mutex acquisition per object), else one DefineMeshExt
+   per submesh on pyluxcore builds without the columnar interface.
    The material slot of each triangle is passed as the constant triangle AOV
    MATERIAL_TRI_AOV_INDEX, which the C++ subdiv envelope builder reads to
    split the subdivided result back per material.
@@ -239,14 +240,15 @@ _DEFINE_EXT_HAS_TRI_AOV = "tri_aov_index" in (pyluxcore.Scene.DefineMeshExt.__do
 _DEFINE_EXT_HAS_SHAPE_NAME = "shape_name" in (pyluxcore.Scene.DefineMeshExt.__doc__ or "")
 # Batch define (one GIL release + one mesh-def lock for all submeshes of an
 # object, instead of one pybind call per submesh): DefineShapeExt on recent
-# pyluxcore, deprecated alias DefineMeshesExt on older ones
+# pyluxcore (it only accepts the columnar dict), deprecated alias
+# DefineMeshesExt on older ones
 _DEFINE_SHAPE_EXT = hasattr(pyluxcore.Scene, "DefineShapeExt")
 _DEFINE_MESHES_EXT = _DEFINE_SHAPE_EXT or hasattr(pyluxcore.Scene, "DefineMeshesExt")
 # kwarg/key used to group submeshes into one Shape
 _SHAPE_NAME_KWARG = "shape_name" if _DEFINE_EXT_HAS_SHAPE_NAME else "submesh_name"
 _DEFINE_SHAPE_EXT_BATCH = "DefineShapeExt" if _DEFINE_SHAPE_EXT else "DefineMeshesExt"
-# Columnar compute+define (one flat dict of concatenated buffers instead of
-# one dict per submesh, accepted by Scene.DefineShapeExt): avoids a pybind
+# Columnar compute+define (one flat dict of concatenated buffers passed to
+# Scene.DefineShapeExt, instead of one dict per submesh): avoids a pybind
 # round-trip per submesh in both directions, which dominates for objects
 # exported as hundreds of thousands of submesh parts
 _COMPUTE_COLUMNAR = (
@@ -375,28 +377,9 @@ def _define_lux_shape(luxcore_scene, payloads):
         for n, m, s in zip(names, mats, slots):
             mesh_definitions.append((n, m, s))
         return caches.exported_data.ExportedMesh(mesh_definitions)
-    if _DEFINE_MESHES_EXT:
-        # Batch path: all submeshes of this object defined in one C++ call
-        batch = []
-        for i, payload in enumerate(payloads):
-            # All submeshes share the same welded point array, so the
-            # crease pairs (welded point indices) are identical for all
-            # of them: set them only on the first submesh. The subdiv
-            # envelope builder does not read per-submesh creases, and a
-            # single-submesh object is its own first submesh.
-            # The payload dicts are ours (built by _compute_lux_shape), so
-            # mutate them in place instead of copying each one.
-            if i != 0:
-                payload["crease_pairs"] = None
-                payload["crease_weights"] = None
-            if _DEFINE_EXT_HAS_TRI_AOV:
-                payload["tri_aov_index"] = MATERIAL_TRI_AOV_INDEX
-                payload["tri_aov_value"] = float(payload["slot"])
-            batch.append(payload)
-        getattr(luxcore_scene, _DEFINE_SHAPE_EXT_BATCH)(batch)
-        for payload in payloads:
-            mesh_definitions.append((payload["name"], payload["mat"], payload["slot"]))
-        return caches.exported_data.ExportedMesh(mesh_definitions)
+    # Non-columnar fallback (older pyluxcore without compute_submeshes_c
+    # columnar support): one DefineMeshExt call per submesh. Scene's batch
+    # entry point (DefineShapeExt) only accepts the columnar dict.
     for i, payload in enumerate(payloads):
         extra = {}
         if _DEFINE_EXT_HAS_TRI_AOV:
