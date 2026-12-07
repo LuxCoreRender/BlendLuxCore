@@ -419,10 +419,16 @@ class ObjectCache2:
             for obj_key, result in zip(job_obj_keys, prefetched_results):
                 self._prefetched_meshes[obj_key] = result
 
+        log(
+            f"Mesh pre-pass finished in {time() - mesh_export_t0:.3f}s "
+            f"({len(jobs)} mesh(es) converted)"
+        )
+
         # Bulk matrix flattening for the dupli instances below: one C++ call
         # for all the matrices instead of one pybind call per instance
         bulk_matrices = getattr(pyluxcore, "BlenderMatrices4x4ToFlatList", None)
 
+        log(f"Main loop over {len(depsgraph.object_instances)} instance(s)")
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
 

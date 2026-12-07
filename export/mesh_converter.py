@@ -519,6 +519,12 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             log_lines=log_lines,
         )
         result = _define_lux_shape(luxcore_scene, payloads)
+        # Stamp the duration line here, in the worker, so the buffered lines
+        # keep their real event-time timestamps when printed by the main
+        # thread (printing a fresh log() line in _collect would stamp it with
+        # the collection time, not the event time)
+        log_lines.append(log_str(f"Export duration: {info['duration']:.3f}s"))
+        log_lines.append(log_str(""))
         return result, info, log_lines
 
     def _collect(result_index, fut):
@@ -529,8 +535,6 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             exporter.stats.export_time_meshes.value += info["duration"]
         for line in log_lines:
             print(line)
-        log(f"Export duration: {info['duration']:.3f}s")
-        log("")
 
     # Pipeline with a window of inflight_max objects: while the pool converts
     # object i (compute + define), the calling thread extracts object i+1

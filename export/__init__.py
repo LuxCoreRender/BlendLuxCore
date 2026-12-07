@@ -8,6 +8,7 @@ from .. import utils
 from ..utils import render as utils_render
 from ..utils import compatibility as utils_compatibility
 from ..utils.errorlog import LuxCoreErrorLog
+from ..utils.log import log
 from . import (
     caches,
     camera,
@@ -246,10 +247,14 @@ class Exporter(object):
             )
             print(scene_props)
             print("-" * 50)
+        t = time()
         luxcore_scene.Parse(scene_props)
+        log(f"Scene.Parse finished in {time() - t:.3f}s")
         # We can only duplicate the instances *after* the scene_props were
         # parsed so the base objects are available for luxcore_scene
+        t = time()
         self.object_cache2.duplicate_instances(instances, luxcore_scene, stats)
+        log(f"Instance duplication finished in {time() - t:.3f}s")
         # The instances dict can be quite large, delete explicitely (TODO maybe
         # even call gc.collect()?)
         del instances
