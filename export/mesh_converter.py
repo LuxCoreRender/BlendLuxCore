@@ -462,13 +462,15 @@ def convert(
         data, shape_name, transform, is_viewport_render, use_instancing,
     )
 
+    result = _define_lux_shape(luxcore_scene, payloads)
+
     duration = time() - start_time
     if exporter and exporter.stats:
         exporter.stats.export_time_meshes.value += duration
     log(f"Export duration: {duration:.3f}s")
     log("")
 
-    return _define_lux_shape(luxcore_scene, payloads)
+    return result
 
 
 def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
@@ -506,7 +508,7 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
     def _compute_and_define(args):
         # Phases 2+3, fused in the worker: compute the submeshes, then define
         # them in the LuxCore scene (thread-safe in pyluxcore)
-        data, job = args
+        data, job, t0 = args
         if data is None:
             return None
         mesh_key, transform, is_viewport_render, use_instancing = job[1:]
@@ -519,11 +521,11 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             log_lines=log_lines,
         )
         result = _define_lux_shape(luxcore_scene, payloads)
-        # Stamp the duration line here, in the worker, so the buffered lines
-        # keep their real event-time timestamps when printed by the main
-        # thread (printing a fresh log() line in _collect would stamp it with
-        # the collection time, not the event time)
-        log_lines.append(log_str(f"Export duration: {info['duration']:.3f}s"))
+        # Stamp the duration line here, in the worker, right after the define
+        # phase, so both the timestamp and the value cover the whole per-mesh
+        # export (extract + compute + define). info['duration'] is compute-only
+        # and stays used for the export_time_meshes stat.
+        log_lines.append(log_str(f"Export duration: {time() - t0:.3f}s"))
         log_lines.append(log_str(""))
         return result, info, log_lines
 
@@ -546,9 +548,10 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             if debug:
                 print(f"[BLC-DEBUG] extract {job[0].name}", flush=True)
             # Phase 1: extract, serially in the calling (main) thread
+            t0 = time()
             data = _extract_blender_mesh_data(job[0], depsgraph)
             # Phases 2+3: submit compute+define to the pool
-            pending.append((i, pool.submit(_compute_and_define, (data, job))))
+            pending.append((i, pool.submit(_compute_and_define, (data, job, t0))))
             # Keep at most inflight_max objects in flight; collect the oldest
             while len(pending) > inflight_max:
                 ri, fut = pending.pop(0)
