@@ -574,6 +574,7 @@ class ObjectCache2:
             if duplis is not None and duplis.get_count() > 0
         )
         group_index = 0
+        last_stats = None
 
         for duplis in instances.values():
             if duplis is None:
@@ -591,13 +592,15 @@ class ObjectCache2:
                 # Show the Blender object name only: part names are internal
                 # (pointer-based base + part index) and meaningless to users
                 count = duplis.get_count()
+                extra = f" (dupli x{count}, {len(exported_obj.parts)} parts)"
                 _update_stats(
                     engine,
                     exported_obj.display_name,
-                    f" (dupli x{count}, {len(exported_obj.parts)} parts)",
+                    extra,
                     group_index,
                     total_groups,
                 )
+                last_stats = (exported_obj.display_name, extra)
             group_index += 1
 
             if batch_duplicate is not None:
@@ -633,6 +636,11 @@ class ObjectCache2:
                 # steps = 0 # TODO
                 # times = array("f", [])
                 # luxcore_scene.DuplicateObject(src_name, dst_name, count, steps, times, transformations)
+
+        if engine and last_stats is not None:
+            # Artificial final (N/N): the per-group messages stop at (N-1)/N,
+            # make the progress reach 100% when the phase is done
+            _update_stats(engine, last_stats[0], last_stats[1], total_groups, total_groups)
 
         if stats:
             stats.export_time_instancing.value = time() - start_time
