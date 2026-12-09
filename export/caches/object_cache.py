@@ -559,15 +559,20 @@ class ObjectCache2:
         """
         start_time = time()
 
-        # One batch call per dupli group when the pyluxcore build supports it:
-        # a per-part DuplicateObject loop costs one pybind call per part, which
-        # dominates for objects exported as hundreds of thousands of submesh
-        # parts. The destination names are unchanged (src + "dupli" + index).
+        # Batch calls when the pyluxcore build supports them: a per-part
+        # DuplicateObject loop costs one pybind call per part, which dominates
+        # for objects exported as hundreds of thousands of submesh parts.
+        # DuplicateObjectsMulti sends ALL dupli groups in ONE C++ call, so the
+        # cache reserve and the scene-wide index FinalizeBulk run once for the
+        # whole batch instead of once per group (the per-call fixed cost
+        # dominated on scenes with hundreds of dupli groups). The destination
+        # names are unchanged (src + "dupli" + index).
+        multi_duplicate = getattr(luxcore_scene, "DuplicateObjectsMulti", None)
         batch_duplicate = getattr(luxcore_scene, "DuplicateObjects", None)
 
-        # The batch call below is a single C++ call per group and can take
-        # seconds for huge groups: report progress per group so the UI does
-        # not look frozen during duplication
+        # Collect all groups first (reporting progress per group), then issue
+        # the duplication call(s): the single multi-group call can take seconds
+        # for huge scenes
         total_groups = sum(
             1
             for duplis in instances.values()
@@ -575,6 +580,7 @@ class ObjectCache2:
         )
         group_index = 0
         last_stats = None
+        groups = []  # (src_names, count, matrices, object_ids)
 
         for duplis in instances.values():
             if duplis is None:
@@ -603,34 +609,32 @@ class ObjectCache2:
                 last_stats = (exported_obj.display_name, extra)
             group_index += 1
 
-            if batch_duplicate is not None:
-                exported_obj = duplis.exported_obj
-                src_names = exported_obj.obj_names
-                if len(exported_obj.parts) != len(src_names):
-                    # Parts appended after construction (e.g. hair) are not
-                    # in the parallel name lists yet
-                    src_names = src_names + [
-                        part.lux_obj for part in exported_obj.parts[len(src_names):]
-                    ]
-                batch_duplicate(
-                    src_names,
-                    "dupli",
-                    duplis.get_count(),
-                    duplis.matrices,
-                    duplis.object_ids,
-                )
-                continue
+            exported_obj = duplis.exported_obj
+            src_names = exported_obj.obj_names
+            if len(exported_obj.parts) != len(src_names):
+                # Parts appended after construction (e.g. hair) are not
+                # in the parallel name lists yet
+                src_names = src_names + [
+                    part.lux_obj for part in exported_obj.parts[len(src_names):]
+                ]
+            groups.append((src_names, duplis.get_count(), duplis.matrices, duplis.object_ids))
 
-            for part in duplis.exported_obj.parts:
-                src_name = part.lux_obj
-                dst_name = src_name + "dupli"
-                luxcore_scene.DuplicateObject(
-                    src_name,
-                    dst_name,
-                    duplis.get_count(),
-                    duplis.matrices,
-                    duplis.object_ids,
-                )
+        if groups:
+            if multi_duplicate is not None:
+                multi_duplicate(groups, "dupli")
+            elif batch_duplicate is not None:
+                for src_names, count, matrices, object_ids in groups:
+                    batch_duplicate(src_names, "dupli", count, matrices, object_ids)
+            else:
+                for src_names, count, matrices, object_ids in groups:
+                    for src_name in src_names:
+                        luxcore_scene.DuplicateObject(
+                            src_name,
+                            src_name + "dupli",
+                            count,
+                            matrices,
+                            object_ids,
+                        )
 
                 # TODO: support steps and times (motion blur)
                 # steps = 0 # TODO
