@@ -29,7 +29,7 @@ Both run the same 3-phase pipeline per object:
 2. _compute_lux_shape() -- the C++/TBB implementation in pyluxcore
    (compute_submeshes_c, GIL released): weld coincident points, split into
    varying-data islands (union-find over shared edges with matching UV/normal
-   signatures, small-island merge), group triangles by (material, island) and
+   signatures), group triangles by (material, island) and
    gather the per-submesh payloads (points, triangles, normals, UV/color/alpha
    layers, creases, optional baked transform). All submeshes of an object
    always share one welded point buffer (the root shape): the C++ subdivision
@@ -83,14 +83,6 @@ if _needs_reload:
 # are used by TriAOVDataIndices (random per island). LuxCore reads this layer
 # to split the C++ subdiv envelope back per material.
 MATERIAL_TRI_AOV_INDEX = 2
-
-# Islands (varying-data connected components) smaller than this many
-# triangles are merged into an adjacent island at export (avoids tiny
-# fragments / thousands of submeshes on big models)
-MIN_ISLAND_TRIANGLE_COUNT = 64
-# Small islands are merged into an adjacent island only when the angle
-# between the two sides' normals is below this (hard edges are kept)
-MIN_ISLAND_MERGE_COS_ANGLE = float(np.cos(np.deg2rad(30.0)))
 
 # Verbose per-submesh logging (off by default: printing thousands of submeshes
 # is a measurable cost on fragment-heavy models)
