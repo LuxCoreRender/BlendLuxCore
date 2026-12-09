@@ -35,9 +35,10 @@ Both run the same 3-phase pipeline per object:
    always share one welded point buffer (the root shape): the C++ subdivision
    envelope and all shape modifiers (merge on distance, displacement, ...)
    rely on seeing the whole object's points.
-3. _define_lux_shape() -- build and insert the meshes into the LuxCore scene,
-   batched via Scene.DefineShapeExt when available (one GIL release + one
-   mesh-def mutex acquisition per object), else one DefineMeshExt per submesh.
+3. _define_lux_shape() -- build and insert the meshes into the LuxCore scene:
+   one call to Scene.DefineShapeExt with the columnar payload dict (one GIL
+   release + one mesh-def mutex acquisition per object), else one DefineMeshExt
+   per submesh on pyluxcore builds without the columnar interface.
    The material slot of each triangle is passed as the constant triangle AOV
    MATERIAL_TRI_AOV_INDEX, which the C++ subdiv envelope builder reads to
    split the subdivided result back per material.
@@ -239,12 +240,22 @@ _DEFINE_EXT_HAS_TRI_AOV = "tri_aov_index" in (pyluxcore.Scene.DefineMeshExt.__do
 _DEFINE_EXT_HAS_SHAPE_NAME = "shape_name" in (pyluxcore.Scene.DefineMeshExt.__doc__ or "")
 # Batch define (one GIL release + one mesh-def lock for all submeshes of an
 # object, instead of one pybind call per submesh): DefineShapeExt on recent
-# pyluxcore, deprecated alias DefineMeshesExt on older ones
+# pyluxcore (it only accepts the columnar dict), deprecated alias
+# DefineMeshesExt on older ones
 _DEFINE_SHAPE_EXT = hasattr(pyluxcore.Scene, "DefineShapeExt")
 _DEFINE_MESHES_EXT = _DEFINE_SHAPE_EXT or hasattr(pyluxcore.Scene, "DefineMeshesExt")
 # kwarg/key used to group submeshes into one Shape
 _SHAPE_NAME_KWARG = "shape_name" if _DEFINE_EXT_HAS_SHAPE_NAME else "submesh_name"
 _DEFINE_SHAPE_EXT_BATCH = "DefineShapeExt" if _DEFINE_SHAPE_EXT else "DefineMeshesExt"
+# Columnar compute+define (one flat dict of concatenated buffers passed to
+# Scene.DefineShapeExt, instead of one dict per submesh): avoids a pybind
+# round-trip per submesh in both directions, which dominates for objects
+# exported as hundreds of thousands of submesh parts
+_COMPUTE_COLUMNAR = (
+    _compute_submeshes_c is not None
+    and "columnar" in (_compute_submeshes_c.__doc__ or "")
+)
+_USE_COLUMNAR = _COMPUTE_COLUMNAR and _DEFINE_MESHES_EXT and _DEFINE_EXT_HAS_TRI_AOV
 
 
 def _compute_lux_shape(data, shape_name, transform, is_viewport_render, use_instancing,
@@ -284,29 +295,53 @@ def _compute_lux_shape(data, shape_name, transform, is_viewport_render, use_inst
             [[transform[i][j] for j in range(4)] for i in range(4)],
             dtype=np.float32,
         )
-    payloads, info = _compute_submeshes_c(
-        data["vertex_points"],
-        data["loop_vertices"],
-        data["loop_normals"],
-        data["triangle_loops"],
-        data["loop_triangle_materials"],
-        data["loop_uvs"],
-        [colors for colors, _domain in data["color_attrs"]],
-        [domain for _colors, domain in data["color_attrs"]],
-        data["edge_verts"],
-        data["edge_crease"],
-        xform,
-        is_viewport_render,
-        use_instancing,
-        True,  # share_points: submeshes always share the root point buffer
-        str(shape_name),
-    )
+    if _USE_COLUMNAR:
+        payloads, info = _compute_submeshes_c(
+            data["vertex_points"],
+            data["loop_vertices"],
+            data["loop_normals"],
+            data["triangle_loops"],
+            data["loop_triangle_materials"],
+            data["loop_uvs"],
+            [colors for colors, _domain in data["color_attrs"]],
+            [domain for _colors, domain in data["color_attrs"]],
+            data["edge_verts"],
+            data["edge_crease"],
+            xform,
+            is_viewport_render,
+            use_instancing,
+            True,  # share_points: submeshes always share the root point buffer
+            str(shape_name),
+            columnar=True,
+        )
+    else:
+        payloads, info = _compute_submeshes_c(
+            data["vertex_points"],
+            data["loop_vertices"],
+            data["loop_normals"],
+            data["triangle_loops"],
+            data["loop_triangle_materials"],
+            data["loop_uvs"],
+            [colors for colors, _domain in data["color_attrs"]],
+            [domain for _colors, domain in data["color_attrs"]],
+            data["edge_verts"],
+            data["edge_crease"],
+            xform,
+            is_viewport_render,
+            use_instancing,
+            True,  # share_points: submeshes always share the root point buffer
+            str(shape_name),
+        )
     if shape_name is not None:
         # Group all submeshes of this object into one LuxCore Shape handle
         # (named shape_name) sharing the root point buffer
-        for payload in payloads:
-            payload[_SHAPE_NAME_KWARG] = shape_name
-    emit(f"Exporting '{shape_name}' - {len(payloads)} submesh(es)")
+        if isinstance(payloads, dict):
+            payloads["shape_name"] = str(shape_name)
+        else:
+            for payload in payloads:
+                payload[_SHAPE_NAME_KWARG] = shape_name
+    n_submeshes = len(payloads["names"]) if isinstance(payloads, dict) else len(payloads)
+    emit(f"Exporting '{shape_name}' - {n_submeshes} submesh(es)")
     emit(f"- {info['num_points']} welded points (shared between submeshes), "
          f"from {info['num_raw']} raw vertices")
     emit(f"- {len(data['loop_uvs'])} uv layer(s)" if len(data['loop_uvs']) != 1
@@ -328,28 +363,23 @@ def _define_lux_shape(luxcore_scene, payloads):
     Returns the ExportedMesh with the per-submesh material definitions.
     """
     mesh_definitions = []
-    if _DEFINE_MESHES_EXT:
-        # Batch path: all submeshes of this object defined in one C++ call
-        batch = []
-        for i, payload in enumerate(payloads):
-            # All submeshes share the same welded point array, so the
-            # crease pairs (welded point indices) are identical for all
-            # of them: set them only on the first submesh. The subdiv
-            # envelope builder does not read per-submesh creases, and a
-            # single-submesh object is its own first submesh.
-            # The payload dicts are ours (built by _compute_lux_shape), so
-            # mutate them in place instead of copying each one.
-            if i != 0:
-                payload["crease_pairs"] = None
-                payload["crease_weights"] = None
-            if _DEFINE_EXT_HAS_TRI_AOV:
-                payload["tri_aov_index"] = MATERIAL_TRI_AOV_INDEX
-                payload["tri_aov_value"] = float(payload["slot"])
-            batch.append(payload)
-        getattr(luxcore_scene, _DEFINE_SHAPE_EXT_BATCH)(batch)
-        for payload in payloads:
-            mesh_definitions.append((payload["name"], payload["mat"], payload["slot"]))
+    if isinstance(payloads, dict) and payloads.get("columnar") and _DEFINE_MESHES_EXT:
+        # Columnar batch (from compute_submeshes_c(columnar=True)): one C++
+        # call parsing a single flat dict; per-submesh arrays are zero-copy
+        # views into the flat buffers. The per-triangle material slot AOV is
+        # taken from the per-submesh slots array on the C++ side.
+        if _DEFINE_EXT_HAS_TRI_AOV:
+            payloads["tri_aov_index"] = MATERIAL_TRI_AOV_INDEX
+        getattr(luxcore_scene, _DEFINE_SHAPE_EXT_BATCH)(payloads)
+        names = payloads["names"]
+        mats = payloads["mats"].tolist()
+        slots = payloads["slots"].tolist()
+        for n, m, s in zip(names, mats, slots):
+            mesh_definitions.append((n, m, s))
         return caches.exported_data.ExportedMesh(mesh_definitions)
+    # Non-columnar fallback (older pyluxcore without compute_submeshes_c
+    # columnar support): one DefineMeshExt call per submesh. Scene's batch
+    # entry point (DefineShapeExt) only accepts the columnar dict.
     for i, payload in enumerate(payloads):
         extra = {}
         if _DEFINE_EXT_HAS_TRI_AOV:
@@ -415,13 +445,15 @@ def convert(
         data, shape_name, transform, is_viewport_render, use_instancing,
     )
 
+    result = _define_lux_shape(luxcore_scene, payloads)
+
     duration = time() - start_time
     if exporter and exporter.stats:
         exporter.stats.export_time_meshes.value += duration
     log(f"Export duration: {duration:.3f}s")
     log("")
 
-    return _define_lux_shape(luxcore_scene, payloads)
+    return result
 
 
 def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
@@ -459,7 +491,7 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
     def _compute_and_define(args):
         # Phases 2+3, fused in the worker: compute the submeshes, then define
         # them in the LuxCore scene (thread-safe in pyluxcore)
-        data, job = args
+        data, job, t0 = args
         if data is None:
             return None
         mesh_key, transform, is_viewport_render, use_instancing = job[1:]
@@ -472,6 +504,12 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             log_lines=log_lines,
         )
         result = _define_lux_shape(luxcore_scene, payloads)
+        # Stamp the duration line here, in the worker, right after the define
+        # phase, so both the timestamp and the value cover the whole per-mesh
+        # export (extract + compute + define). info['duration'] is compute-only
+        # and stays used for the export_time_meshes stat.
+        log_lines.append(log_str(f"Export duration: {time() - t0:.3f}s"))
+        log_lines.append(log_str(""))
         return result, info, log_lines
 
     def _collect(result_index, fut):
@@ -482,8 +520,6 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             exporter.stats.export_time_meshes.value += info["duration"]
         for line in log_lines:
             print(line)
-        log(f"Export duration: {info['duration']:.3f}s")
-        log("")
 
     # Pipeline with a window of inflight_max objects: while the pool converts
     # object i (compute + define), the calling thread extracts object i+1
@@ -495,9 +531,10 @@ def convert_objects(jobs, depsgraph, luxcore_scene, exporter=None,
             if debug:
                 print(f"[BLC-DEBUG] extract {job[0].name}", flush=True)
             # Phase 1: extract, serially in the calling (main) thread
+            t0 = time()
             data = _extract_blender_mesh_data(job[0], depsgraph)
             # Phases 2+3: submit compute+define to the pool
-            pending.append((i, pool.submit(_compute_and_define, (data, job))))
+            pending.append((i, pool.submit(_compute_and_define, (data, job, t0))))
             # Keep at most inflight_max objects in flight; collect the oldest
             while len(pending) > inflight_max:
                 ri, fut = pending.pop(0)
