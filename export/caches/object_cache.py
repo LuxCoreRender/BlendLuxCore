@@ -588,12 +588,16 @@ class ObjectCache2:
                 if engine.test_break():
                     return
                 exported_obj = duplis.exported_obj
-                first_name = (
-                    exported_obj.obj_names[0]
-                    if exported_obj.obj_names
-                    else exported_obj.parts[0].lux_obj
+                # Show the Blender object name only: part names are internal
+                # (pointer-based base + part index) and meaningless to users
+                count = duplis.get_count()
+                _update_stats(
+                    engine,
+                    exported_obj.display_name,
+                    f" (dupli x{count}, {len(exported_obj.parts)} parts)",
+                    group_index,
+                    total_groups,
                 )
-                _update_stats(engine, first_name, " (dupli)", group_index, total_groups)
             group_index += 1
 
             if batch_duplicate is not None:
@@ -993,6 +997,7 @@ class ObjectCache2:
                     dg_obj_instance, is_viewport_render, view_layer
                 ),
                 obj_id,
+                display_name=obj.name,
             )
 
     def diff(self, depsgraph):

@@ -18,8 +18,12 @@ class ExportedData:
 
 
 class ExportedObject(ExportedData):
-    def __init__(self, lux_name_base, mesh_definitions, mat_names, transform, visible_to_camera, obj_id=-1):
+    def __init__(self, lux_name_base, mesh_definitions, mat_names, transform, visible_to_camera, obj_id=-1, display_name=None):
         self.transform = transform
+        # User-facing name (plain Blender object name); part names derive from
+        # lux_name_base and contain internal details (pointers, part indices)
+        # that must never be shown in the UI
+        self.display_name = display_name if display_name is not None else lux_name_base
         self.parts = []
         self.visible_to_camera = visible_to_camera
         self.obj_id = obj_id
