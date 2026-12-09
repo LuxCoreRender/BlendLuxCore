@@ -429,6 +429,9 @@ class ObjectCache2:
         bulk_matrices = getattr(pyluxcore, "BlenderMatrices4x4ToFlatList", None)
 
         log(f"Main loop over {len(depsgraph.object_instances)} instance(s)")
+        # Dupli stats are throttled by wall time (not by index): scenes with
+        # few object_instances would otherwise show no progress at all
+        last_dupli_stats = time()
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
 
@@ -445,12 +448,13 @@ class ObjectCache2:
                 # This code is optimized for large amounts of duplis. Drawback is that objects generated from this
                 # code can't be transformed later in a viewport render session (due to BlendLuxCore implementation
                 # reasons, not because of LuxCore)
-                if engine and index % 5000 == 0:
+                if engine and (index == 0 or time() - last_dupli_stats > 0.2):
                     if engine.test_break():
                         return None
                     _update_stats(
                         engine, obj.name, " (dupli)", index, obj_count_estimate
                     )
+                    last_dupli_stats = time()
 
                 try:
                     # The code in this try block is performance-critical, as it is
@@ -548,7 +552,7 @@ class ObjectCache2:
         # self._debug_info()
         return instances
 
-    def duplicate_instances(self, instances, luxcore_scene, stats):
+    def duplicate_instances(self, instances, luxcore_scene, stats, engine=None):
         """
         We can only duplicate the instances *after* the scene_props were parsed so the base
         objects are available for luxcore_scene. Needs to happen before this method is called.
@@ -561,6 +565,16 @@ class ObjectCache2:
         # parts. The destination names are unchanged (src + "dupli" + index).
         batch_duplicate = getattr(luxcore_scene, "DuplicateObjects", None)
 
+        # The batch call below is a single C++ call per group and can take
+        # seconds for huge groups: report progress per group so the UI does
+        # not look frozen during duplication
+        total_groups = sum(
+            1
+            for duplis in instances.values()
+            if duplis is not None and duplis.get_count() > 0
+        )
+        group_index = 0
+
         for duplis in instances.values():
             if duplis is None:
                 # If duplis is None, then a non-exportable object like a curve with zero faces is being duplicated
@@ -569,6 +583,18 @@ class ObjectCache2:
             if duplis.get_count() == 0:
                 # Only one instance was created (and is already present in the luxcore_scene), nothing to duplicate
                 continue
+
+            if engine:
+                if engine.test_break():
+                    return
+                exported_obj = duplis.exported_obj
+                first_name = (
+                    exported_obj.obj_names[0]
+                    if exported_obj.obj_names
+                    else exported_obj.parts[0].lux_obj
+                )
+                _update_stats(engine, first_name, " (dupli)", group_index, total_groups)
+            group_index += 1
 
             if batch_duplicate is not None:
                 exported_obj = duplis.exported_obj

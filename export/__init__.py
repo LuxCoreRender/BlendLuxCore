@@ -253,7 +253,7 @@ class Exporter(object):
         # We can only duplicate the instances *after* the scene_props were
         # parsed so the base objects are available for luxcore_scene
         t = time()
-        self.object_cache2.duplicate_instances(instances, luxcore_scene, stats)
+        self.object_cache2.duplicate_instances(instances, luxcore_scene, stats, engine)
         log(f"Instance duplication finished in {time() - t:.3f}s")
         # The instances dict can be quite large, delete explicitely (TODO maybe
         # even call gc.collect()?)
