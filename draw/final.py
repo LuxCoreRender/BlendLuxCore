@@ -100,6 +100,16 @@ class FrameBufferFinal:
                 f"Unhandled Output Type {self._combined_output_type}"
             )
 
+        # The "Combined" pass is later replaced by the denoised result (see
+        # _refresh_denoiser). Blender saves and composites "Combined", so keep
+        # the raw image in its own pass - the same way Cycles exposes the
+        # "Noisy Image" pass (issue #364).
+        if engine.has_denoiser() and "NOISY" in render_layer.passes:
+            self._copy_pass(
+                render_layer.passes["Combined"],
+                render_layer.passes["NOISY"],
+            )
+
         # Import AOVs, import light groups and trigger denoiser,
         # but only in final render, not in material preview mode
         if not engine.is_preview:
@@ -311,3 +321,42 @@ class FrameBufferFinal:
                 engine,
                 execute_imagepipeline=False,
             )
+
+        # Let the denoised image be what Blender saves and what the compositor
+        # gets as "Image" (the "Combined" pass), as Cycles does. The raw image
+        # is still available in the "NOISY" pass. See issue #364.
+        if "DENOISED" in render_layer.passes:
+            self._copy_pass(
+                render_layer.passes["DENOISED"],
+                render_layer.passes["Combined"],
+            )
+
+    @staticmethod
+    def _copy_pass(src_pass, dst_pass):
+        """Copy the pixels of one render pass into another.
+
+        The number of channels can differ: the denoised pass is RGB when the
+        film is opaque, while the "Combined" pass is always RGBA.
+        """
+
+        src_channels = src_pass.channels
+        dst_channels = dst_pass.channels
+
+        src = np.empty(len(src_pass.rect) * src_channels, dtype=np.float32)
+        src_pass.rect.foreach_get(src)
+
+        if src_channels == dst_channels:
+            dst_pass.rect.foreach_set(src)
+            return
+
+        if (src_channels, dst_channels) == (3, 4):
+            rgb = src.reshape(-1, 3)
+            rgba = np.ones((rgb.shape[0], 4), dtype=np.float32)
+            rgba[:, :3] = rgb
+            dst_pass.rect.foreach_set(rgba.ravel())
+            return
+
+        raise ValueError(
+            f"Cannot copy a {src_channels}-channel pass into a "
+            f"{dst_channels}-channel pass"
+        )

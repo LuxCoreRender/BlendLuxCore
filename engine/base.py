@@ -171,6 +171,8 @@ class LuxCoreRenderEngine(bpy.types.RenderEngine):
                 self.register_pass(scene, renderlayer, "DENOISED", 4, "RGBA", "COLOR")
             else:
                 self.register_pass(scene, renderlayer, "DENOISED", 3, "RGB", "COLOR")
+            # The raw image, while "Combined" carries the denoised result
+            self.register_pass(scene, renderlayer, "NOISY", 4, "RGBA", "COLOR")
 
         aovs = renderlayer.luxcore.aovs
 
