@@ -88,6 +88,31 @@ def uses_displacement(obj):
     return False
 
 
+def uses_object_local_mapping(obj):
+    # Textures using object-local 3D mapping (a Mapping node -> localmapping3d,
+    # or an image texture with Box projection) are evaluated in the object's
+    # local space. On the non-instanced path the object transform is baked into
+    # the vertices and the scene object carries an identity transform, so the
+    # mapping would degenerate to world space (box projection moving with the
+    # object instead of sticking to it). Such objects must keep their transform
+    # on the scene object.
+    for mat_slot in obj.material_slots:
+        mat = mat_slot.material
+        if not mat:
+            continue
+        # Standard Blender shader nodes live in mat.node_tree; LuxCore-specific
+        # nodes in mat.luxcore.node_tree — check both
+        for node_tree in (mat.node_tree, mat.luxcore.node_tree):
+            if not node_tree:
+                continue
+            if utils_node.has_nodes_multi(node_tree, {"ShaderNodeMapping"}, True):
+                return True
+            for node in utils_node.find_nodes(node_tree, "ShaderNodeTexImage", True):
+                if getattr(node, "projection", "") == "BOX":
+                    return True
+    return False
+
+
 def define_shapes(input_shape, node_tree, exporter, depsgraph, scene_props):
     shape = input_shape
 
@@ -381,6 +406,14 @@ class ObjectCache2:
                     continue
             if obj.type not in MESH_OBJECTS or obj.data is None:
                 continue
+            if (
+                obj.type == "CURVES"
+                and obj.data is not None
+                and obj.data.rna_type.name == "Hair Curves"
+            ):
+                # Hair curves are not mesh-convertible via to_mesh() here;
+                # they are exported by convert_hair_curves() in the main loop
+                continue
             if not dg_obj_instance.show_self:
                 continue
             # Copy the matrix into a plain numpy array here in the main
@@ -399,6 +432,7 @@ class ObjectCache2:
                     exporter.motion_blur_enabled and obj.luxcore.enable_motion_blur
                 )
                 or uses_displacement(obj)
+                or uses_object_local_mapping(obj)
             )
             mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
             if use_instancing and mesh_key in self.exported_meshes:
@@ -882,7 +916,8 @@ class ObjectCache2:
     ):
         transform = dg_obj_instance.matrix_world
 
-        # Objects with displacement in the node tree are instanced to avoid discrepancies between viewport and final render
+        # Objects with displacement in the node tree are instanced to avoid discrepancies between viewport and final render.
+        # Same for object-local texture mapping (box projection etc.): the transform must stay on the scene object.
         use_instancing = (
             is_viewport_render
             or dg_obj_instance.is_instance
@@ -891,6 +926,7 @@ class ObjectCache2:
                 exporter.motion_blur_enabled and obj.luxcore.enable_motion_blur
             )
             or uses_displacement(obj)
+            or uses_object_local_mapping(obj)
         )
 
         mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
