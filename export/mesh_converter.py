@@ -29,7 +29,8 @@ Both run the same 3-phase pipeline per object:
 2. _compute_lux_shape() -- the C++/TBB implementation in pyluxcore
    (compute_submeshes_c, GIL released): weld coincident points, split into
    varying-data islands (union-find over shared edges with matching UV/normal
-   signatures), group triangles by (material, island) and
+   signatures), pack point-disjoint islands per material into one submesh,
+   group triangles by (material, pack) and
    gather the per-submesh payloads (points, triangles, normals, UV/color/alpha
    layers, creases, optional baked transform). All submeshes of an object
    always share one welded point buffer (the root shape): the C++ subdivision
