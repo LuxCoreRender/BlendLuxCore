@@ -8,4 +8,9 @@ def handler(scene):
         node_tree = mat.luxcore.node_tree
 
         if node_tree and node_tree.name != mat.name:
-            node_tree.name = mat.name
+            try:
+                node_tree.name = mat.name
+            except AttributeError:
+                # Blender 5.x: the embedded luxcore node tree's name is
+                # read-only (it follows the owning material), nothing to do
+                pass
