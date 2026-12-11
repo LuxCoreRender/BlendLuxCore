@@ -20,7 +20,6 @@ import re
 
 import bpy
 import addon_utils
-from _bpy_internal.extensions import wheel_manager
 
 from .. import utils
 
@@ -309,58 +308,63 @@ def _update_manifest(wheel_list):
     with open(pkg_manifest_filepath, mode="w", encoding="utf-8") as manifest:
         manifest.write(content)
 
-    # Create fake wheels
+
+def _create_fake_wheels(wheel_list):
+    """Create placeholder wheels after Blender has extracted the real ones."""
+
+    wheel_abs_paths = itertools.chain.from_iterable(
+        entry[1] for entry in wheel_list if entry[0] == "blendluxcore"
+    )
     for path in wheel_abs_paths:
         log(f"Creating fake wheel {path.name}")
         path.touch()
 
 
-def _apply_wheels(p_wheel_list):
-    """Wrap call to wheel_manager.apply_action."""
+def _extension_module_name():
+    """Return the top-level extension module, including its repository."""
 
-    local_dir = EXTENSIONS_FOLDER / ".local"
-    pyver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    site_packages = local_dir / "lib" / pyver / "site-packages"
-
-    wheel_manager.apply_action(
-        local_dir=str(local_dir),
-        local_dir_site_packages=str(site_packages),
-        wheel_list=p_wheel_list,
-        error_fn=lambda ex: print("Error:", ex),
-        remove_error_fn=lambda filepath, ex: print(
-            "Error removing file:", filepath, ex
-        ),
-        debug=True,
-    )
+    parts = __name__.split(".")
+    if len(parts) >= 3 and parts[0] == "bl_ext":
+        return ".".join(parts[:3])
+    return None
 
 
 def _install_wheels():
     """Install wheels in Blender from download folder.
 
     Notes:
-    - We use Blender internal feature (wheel_manager.apply_action) to install
-      the wheels, see _apply_wheels
-    - Once the wheels have been installed, we have to declare them in
-      blender_manifest.toml, otherwise the wheels will not be "registered" by
-      Blender and any modification on add-ons (install, refresh...) will remove
-      them
-    - We have to create fake wheels in BLC repo to lure pkg_wheel_filter() (in
-      'scripts/addons_core/bl_pkg/bl_extension_ops.py'), as this function will
-      check whether the files actually exist and, if not, will uninstall them
+    - We declare the wheels in blender_manifest.toml before asking Blender to
+      synchronize extension wheels. Blender must see the complete wheel list
+      for every enabled extension: calling apply_action with only BLC's wheels
+      removes the packages belonging to other extensions from the shared
+      site-packages directory.
+    - Once the wheels have been installed, we have to keep them declared in
+      blender_manifest.toml, otherwise any modification to add-ons (install,
+      refresh...) will remove them.
+    - We have to create fake wheels in BLC repo after synchronization to lure
+      pkg_wheel_filter() (in 'scripts/addons_core/bl_pkg/bl_extension_ops.py'),
+      as this function checks whether the files actually exist and, if not,
+      will uninstall them. The placeholder files must not exist during
+      synchronization because Blender opens the real wheel archives then.
     """
 
     # Get the wheel list
     if not (wheel_list := [("blendluxcore", list(WHEEL_DL_FOLDER.iterdir()))]):
         raise ValueError("[BLC] ERROR - No wheel to install.")
 
-    # Remove previous wheels
-    _apply_wheels([("blendluxcore", [])])
-
-    # Install new wheels
-    _apply_wheels(wheel_list)
-
-    # Update wheel information in blender_manifest.toml and create fake wheels
+    # Register the real wheels in the manifest before Blender scans it.
     _update_manifest(wheel_list)
+
+    pending = _extension_module_name()
+    addon_utils.extensions_refresh(
+        ensure_wheels=True,
+        addon_modules_pending=[pending] if pending else None,
+        handle_error=lambda ex: print("Error synchronizing wheels:", ex),
+    )
+
+    # Blender has extracted the archives; ensure the wheel paths still exist
+    # for the manifest filter on later scans.
+    _create_fake_wheels(wheel_list)
 
 
 class WheelSource(IntEnum):
