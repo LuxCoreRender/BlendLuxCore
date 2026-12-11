@@ -64,6 +64,8 @@ class FrameBufferFinal:
         # How long the last run of the denoiser took, in seconds
         self.denoiser_last_elapsed_time = 0
         self.denoiser_last_samples = 0
+        # True once the denoiser produced a result at least once
+        self.has_denoised_result = False
 
     def draw(self, engine, session, scene, render_stopped):
         """Draw rendering (callback)."""
@@ -255,6 +257,7 @@ class FrameBufferFinal:
             )
             refresh_denoised = False
 
+        refreshed = False
         if refresh_denoised:
             print("Refreshing DENOISED")
             self.denoiser_last_samples = samples
@@ -297,6 +300,8 @@ class FrameBufferFinal:
                     engine,
                     execute_imagepipeline=False,
                 )
+                self.has_denoised_result = True
+                refreshed = True
             except RuntimeError as error:
                 print(f"Error on import of denoised result: {error}")
 
@@ -325,7 +330,18 @@ class FrameBufferFinal:
         # Let the denoised image be what Blender saves and what the compositor
         # gets as "Image" (the "Combined" pass), as Cycles does. The raw image
         # is still available in the "NOISY" pass. See issue #364.
-        if "DENOISED" in render_layer.passes:
+        # Note: Blender always displays the "Combined" pass (index 0) in the
+        # Render window and there is no Python API to select another pass, so
+        # while the render is running we keep the live noisy image in
+        # "Combined" (same content as the "NOISY" pass) - otherwise the window
+        # would stay black until the first denoiser run. The denoised image
+        # replaces "Combined" only once a denoised result exists and the render
+        # has stopped (or right after a manual denoiser refresh).
+        if (
+            "DENOISED" in render_layer.passes
+            and self.has_denoised_result
+            and (render_stopped or refreshed)
+        ):
             self._copy_pass(
                 render_layer.passes["DENOISED"],
                 render_layer.passes["Combined"],
