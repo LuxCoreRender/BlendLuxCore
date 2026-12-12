@@ -6,16 +6,11 @@ import itertools
 import sys
 import subprocess
 import shutil
-from textwrap import dedent
-import base64
 import hashlib
-from enum import Enum, IntEnum
+from enum import IntEnum
 from ..utils.log import log
-import types
 import json
 import configparser
-import gzip
-import pickle
 import re
 
 import bpy
@@ -291,7 +286,8 @@ def _update_manifest(wheel_list):
     with open(pkg_manifest_filepath, mode="r", encoding="utf-8") as manifest:
         content = manifest.read()
 
-    # Modify: add wheel statement to manifest content (modify current wheel entry)
+    # Modify: add wheel statement to manifest content
+    # (modify the current wheel entry)
     content, number_of_replacements = re.subn(
         r"^\s*wheels\s*=\s*\[.*\]\n?",
         wheel_manifest_statement,
@@ -315,18 +311,48 @@ def _update_manifest(wheel_list):
         path.touch()
 
 
-def _apply_wheels(p_wheel_list):
-    """Wrap call to wheel_manager.apply_action."""
+def _sync_wheels(wheel_list):
+    """Install ``wheel_list`` into the shared extensions site-packages.
+
+    ``wheel_manager.apply_action()`` treats the list it receives as the
+    *complete* content of that directory: every installed distribution which is
+    not mentioned is removed. This is why the list must contain the wheels of
+    all enabled extensions (Blender does the same in
+    ``bl_pkg.bl_extension_ops._extensions_repo_sync_wheels``), otherwise
+    unrelated extensions lose their Python packages (see issue #1112).
+
+    Besides installing, ``addon_utils._extension_sync_wheels`` also adds the
+    site-packages directory to ``sys.path``, which is required before
+    ``import pyluxcore`` can succeed in the session that installed it.
+    """
 
     local_dir = EXTENSIONS_FOLDER / ".local"
-    pyver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    site_packages = local_dir / "lib" / pyver / "site-packages"
 
+    def error_fn(ex):
+        print("Error:", ex)
+
+    sync_wheels = getattr(addon_utils, "_extension_sync_wheels", None)
+    if sync_wheels is not None:
+        sync_wheels(
+            local_dir=str(local_dir),
+            wheel_list=wheel_list,
+            debug=True,
+            error_fn=error_fn,
+        )
+        return
+
+    # Fallback for Blender versions without
+    # `addon_utils._extension_sync_wheels`.
+    # The given wheel list is complete, so `apply_action` does not remove the
+    # packages of other extensions here either.
+    pyver = f"python{sys.version_info.major}.{sys.version_info.minor}"
     wheel_manager.apply_action(
         local_dir=str(local_dir),
-        local_dir_site_packages=str(site_packages),
-        wheel_list=p_wheel_list,
-        error_fn=lambda ex: print("Error:", ex),
+        local_dir_site_packages=str(
+            local_dir / "lib" / pyver / "site-packages"
+        ),
+        wheel_list=wheel_list,
+        error_fn=error_fn,
         remove_error_fn=lambda filepath, ex: print(
             "Error removing file:", filepath, ex
         ),
@@ -334,12 +360,83 @@ def _apply_wheels(p_wheel_list):
     )
 
 
+def _enabled_extensions_wheels():
+    """Wheel sources (``(key, [wheel paths])``) of all enabled extensions.
+
+    Needed because ``apply_action()`` must be given the complete wheel list of
+    the shared site-packages, see `_sync_wheels`.
+    """
+
+    try:
+        from bl_pkg.bl_extension_ops import pkg_wheel_filter
+    except ImportError:
+        pkg_wheel_filter = None
+
+    repos = {
+        repo.module: repo for repo in bpy.context.preferences.extensions.repos
+    }
+
+    result = []
+    for module_name in bpy.context.preferences.addons.keys():
+        if not module_name.startswith("bl_ext."):
+            continue
+        try:
+            _, repo_module, pkg_id = module_name.split(".", 2)
+        except ValueError:
+            continue
+
+        repo = repos.get(repo_module)
+        if repo is None:
+            continue
+
+        wheels_rel = _extension_wheels_rel(repo.directory, pkg_id)
+        if not wheels_rel:
+            continue
+
+        if pkg_wheel_filter is not None:
+            # Filters out the wheels which are not for this platform, the same
+            # way Blender does it itself.
+            wheel_source = pkg_wheel_filter(
+                repo_module, pkg_id, repo.directory, wheels_rel
+            )
+            if wheel_source:
+                result.append(wheel_source)
+            continue
+
+        # Fallback: no platform filtering available, use the wheels on disk.
+        pkg_dir = pathlib.Path(repo.directory) / pkg_id
+        paths = [str(pkg_dir / wheel) for wheel in wheels_rel]
+        paths = [path for path in paths if os.path.isfile(path)]
+        if paths:
+            result.append((f"{repo_module}.{pkg_id}", paths))
+
+    return result
+
+
+def _extension_wheels_rel(repo_directory, pkg_id):
+    """Wheel paths (relative to the package) declared by an extension."""
+
+    manifest_path = (
+        pathlib.Path(repo_directory) / pkg_id / "blender_manifest.toml"
+    )
+    try:
+        import tomllib
+
+        with open(manifest_path, "rb") as f:
+            manifest = tomllib.load(f)
+    except (OSError, ValueError):
+        return []
+
+    wheels_rel = manifest.get("wheels", [])
+    return [wheel for wheel in wheels_rel if isinstance(wheel, str)]
+
+
 def _install_wheels():
     """Install wheels in Blender from download folder.
 
     Notes:
     - We use Blender internal feature (wheel_manager.apply_action) to install
-      the wheels, see _apply_wheels
+      the wheels, see _sync_wheels
     - Once the wheels have been installed, we have to declare them in
       blender_manifest.toml, otherwise the wheels will not be "registered" by
       Blender and any modification on add-ons (install, refresh...) will remove
@@ -353,14 +450,17 @@ def _install_wheels():
     if not (wheel_list := [("blendluxcore", list(WHEEL_DL_FOLDER.iterdir()))]):
         raise ValueError("[BLC] ERROR - No wheel to install.")
 
-    # Remove previous wheels
-    _apply_wheels([("blendluxcore", [])])
-
-    # Install new wheels
-    _apply_wheels(wheel_list)
+    # `apply_action()` removes every installed distribution which is not in
+    # the list it is given, so the wheels of all other enabled extensions
+    # have to be part of it (issue #1112). Outdated wheels of this extension
+    # are still removed, as they are not part of the list anymore.
+    wheel_list += _enabled_extensions_wheels()
 
     # Update wheel information in blender_manifest.toml and create fake wheels
     _update_manifest(wheel_list)
+
+    # Install the new wheels (and drop the outdated ones)
+    _sync_wheels(wheel_list)
 
 
 class WheelSource(IntEnum):
@@ -467,7 +567,7 @@ def _fetch_wheels():
     if not reinstall_upon_reloading and wheel_hash == old_wheel_hash:
         # We check there is no desync and pyluxcore is available
         try:
-            import pyluxcore
+            import pyluxcore  # noqa: F401 (availability check)
         except ModuleNotFoundError:
             log(
                 "Warning: pyluxcore should already be installed, "
