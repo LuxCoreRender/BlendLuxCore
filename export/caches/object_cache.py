@@ -110,6 +110,27 @@ def uses_object_local_mapping(obj):
             for node in utils_node.find_nodes(node_tree, "ShaderNodeTexImage", True):
                 if getattr(node, "projection", "") == "BOX":
                     return True
+            # LuxCore nodes that export with mapping.type = localmapping3d:
+            # an imagemap with box projection (wrapped in a triplanar helper),
+            # a 3D mapping node in Local / Random Local mode, and triplanar
+            # textures whose "3D Mapping" input is not linked
+            for node in utils_node.find_nodes(node_tree, "LuxCoreNodeTexImagemap", True):
+                if getattr(node, "projection", "") == "box":
+                    return True
+            for node in utils_node.find_nodes(node_tree, "LuxCoreNodeTexMapping3D", True):
+                if node.mapping_type in {"localmapping3d", "localrandommapping3d"}:
+                    return True
+            for node in utils_node.find_nodes_multi(
+                node_tree,
+                {
+                    "LuxCoreNodeTexTriplanar",
+                    "LuxCoreNodeTexTriplanarBump",
+                    "LuxCoreNodeTexTriplanarNormalmap",
+                },
+                True,
+            ):
+                if not utils_node.get_link(node.inputs["3D Mapping"]):
+                    return True
     return False
 
 
