@@ -409,9 +409,6 @@ class ObjectCache2:
         seen_dupli_originals = set()
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
-            # Default: convert the original (a persistent reference owned by
-            # bpy.data). Dupli instances are the exception (see below).
-            job_obj = obj.original
             if (
                 dg_obj_instance.is_instance
                 and not (
@@ -426,10 +423,13 @@ class ObjectCache2:
                     continue
                 seen_dupli_originals.add(ptr)
                 # Geometry Nodes instances share obj.original with the base
-                # object but carry their own evaluated object/geometry (the
-                # base mesh can even be empty): convert the instance object
-                # itself, not the original
-                job_obj = obj
+                # object but carry their own geometry (the base mesh can even
+                # be empty), so converting the original would give the wrong
+                # mesh. The instance object itself is temporary: it is only
+                # valid during this iteration and must not be kept in a job.
+                # Leave these instances to the main loop below.
+                if obj.data != obj.original.evaluated_get(depsgraph).data:
+                    continue
             else:
                 if not utils.is_instance_visible(dg_obj_instance, obj, context):
                     continue
@@ -466,13 +466,11 @@ class ObjectCache2:
             mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
             if use_instancing and mesh_key in self.exported_meshes:
                 continue  # already cached, the main loop will use the cache
-            # Store a persistent reference owned by bpy.data (obj.original),
-            # except for dupli instances where the evaluated instance object
-            # itself must be converted (see above). The
+            # Store a persistent reference owned by bpy.data (obj.original): the
             # DepsgraphObjectInstance wrappers from the pre-pass iteration must
             # not be kept past the loop.
             jobs.append(
-                (job_obj, mesh_key, transform, is_viewport_render,
+                (obj.original, mesh_key, transform, is_viewport_render,
                  use_instancing)
             )
             job_obj_keys.append(utils.make_key_from_instance(dg_obj_instance))
