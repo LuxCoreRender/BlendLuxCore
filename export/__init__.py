@@ -101,6 +101,8 @@ class Exporter(object):
         # can be created on it, see restart_session()
         self.luxcore_scene = None
         self.image_resize_policy = None
+        # True if the LuxCore scene has a default world volume
+        self.has_world_volume = False
 
         # A dictionary with the following mapping:
         # {node_key: luxcore_name}
@@ -427,6 +429,14 @@ class Exporter(object):
 
         return config_props
 
+    def is_world_volume_removed(self, depsgraph):
+        """
+        LuxCore can't unset the default world volume of a scene, so a full export
+        is necessary if this returns True.
+        """
+        world = depsgraph.scene_eval.world
+        return self.has_world_volume and not (world and world.luxcore.volume)
+
     def update_kept_scene(self, depsgraph, context, changes):
         """
         Viewport only: apply scene edits to the exported LuxCore scene while no
@@ -436,7 +446,7 @@ class Exporter(object):
 
         Returns False if a full export is necessary.
         """
-        if self.luxcore_scene is None:
+        if self.luxcore_scene is None or self.is_world_volume_removed(depsgraph):
             return False
         if not changes & Change.REQUIRES_SCENE_EDIT:
             return True
@@ -654,8 +664,12 @@ class Exporter(object):
                     exported_obj = self.object_cache2.exported_objects.pop(key)
                     exported_obj.delete(luxcore_scene)
                 except KeyError:
-                    # This is ok, not every exportable object is added to exported_objects
-                    pass
+                    # This is ok, not every exportable object is added to exported_objects.
+                    # Hair curves are only in exported_hair, their LuxCore object
+                    # has the name of the shape.
+                    lux_hair = self.object_cache2.exported_hair.pop(key, None)
+                    if lux_hair:
+                        luxcore_scene.DeleteObject(lux_hair)
 
             if self.visibility_cache.objects_to_remove:
                 # luxcore_scene.RemoveUnusedMeshes()  # TODO for some reason this deletes even some meshes that are still in use

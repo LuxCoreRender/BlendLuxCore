@@ -1174,7 +1174,8 @@ class ObjectCache2:
                         if obj.type == "CURVES" and not obj.data == None:
                             if obj.data.rna_type.name == "Hair Curves":
                                 obj_key = utils.make_key(obj)
-                                del self.exported_hair[obj_key]
+                                # Not in the dict if it was hidden before
+                                self.exported_hair.pop(obj_key, None)
                         else:
                             mesh_key = self._get_mesh_key(obj, use_instancing)
 

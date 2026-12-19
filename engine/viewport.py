@@ -184,6 +184,10 @@ def view_update(engine, context, depsgraph, changes=None):
                 depsgraph, context, changes
             )
             return
+        if engine.exporter.is_world_volume_removed(depsgraph):
+            # keep_scene is False here, so the whole scene is exported again
+            force_session_restart(engine)
+            return
         s = time()
         # We have to re-assign the session because it might have been replaced
         # due to filmsize change
