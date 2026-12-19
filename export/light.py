@@ -709,8 +709,9 @@ def calc_area_light_transformation(light, transform_matrix):
 
 def _get_area_obj_name(luxcore_name):
     fake_material_index = 0
-    # The material index after the luxcore_name is expected by ExportedObject
-    return luxcore_name + str(fake_material_index)
+    # Has to be the name that ExportedObject creates for its first part, otherwise
+    # the area light is not deleted
+    return luxcore_name + str(fake_material_index) + "_0"
 
 
 def _create_luxcore_meshlight(obj, transform, use_instancing, luxcore_name, luxcore_scene,

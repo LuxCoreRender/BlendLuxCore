@@ -67,6 +67,7 @@ class LuxCoreRenderEngine(bpy.types.RenderEngine):
         self.is_first_viewport_start = True
         self.viewport_start_time = 0
         self.starting_session = False
+        self.keep_scene = False
         self.viewport_starting_message_shown = False
         self.viewport_fatal_error = None
         self.time_of_last_viewport_resize = 0

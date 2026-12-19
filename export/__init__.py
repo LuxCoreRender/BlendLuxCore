@@ -97,6 +97,13 @@ class Exporter(object):
         self.halt_cache = caches.StringCache()
         self.motion_blur_enabled = False
 
+        # Viewport only: the exported LuxCore scene. Kept so that a new session
+        # can be created on it, see restart_session()
+        self.luxcore_scene = None
+        self.image_resize_policy = None
+        # True if the LuxCore scene has a default world volume
+        self.has_world_volume = False
+
         # A dictionary with the following mapping:
         # {node_key: luxcore_name}
         # Most of the time node_key == luxcore_name, but some nodes have to insert
@@ -265,28 +272,7 @@ class Exporter(object):
 
         # Convert config at last because all lightgroups and passes have to be
         # already defined
-        config_props = config.convert(self, scene, context, engine)
-        if str(config_props) == "":
-            # Config props are empty: there was a critical error in config
-            # export, we can't render
-            raise Exception("Errors in config, check error log")
-
-        # Init config cache (convert to string here because config_props gets
-        # changed below)
-        self.config_cache.diff(str(config_props))
-
-        # Imagepipeline
-        imagepipeline_props = imagepipeline.convert(scene, context)
-        self.imagepipeline_cache.diff(
-            imagepipeline_props
-        )  # Init imagepipeline cache
-        # Add imagepipeline to config props
-        config_props.Set(imagepipeline_props)
-
-        # Halt conditions
-        halt_props = halt.convert(scene)
-        self.halt_cache.diff(halt_props)
-        config_props.Set(halt_props)
+        config_props = self._convert_config(scene, context, engine)
 
         light_count = luxcore_scene.GetLightCount()
         if light_count > 1000:
@@ -405,9 +391,123 @@ class Exporter(object):
         # Report the packed images that were skipped because already exported
         ImageExporter.print_skipped_summary()
 
+        if is_viewport_render:
+            self.luxcore_scene = luxcore_scene
+            self.image_resize_policy = str(image_resize_policy_props)
+
         # Do not hold reference to temporary data
         self.scene = None
         return pyluxcore.RenderSession(renderconfig)
+
+    def _convert_config(self, scene, context, engine=None):
+        """
+        Convert all properties needed to create a RenderConfig (config,
+        imagepipeline, halt conditions) and initialize their caches.
+        """
+        config_props = config.convert(self, scene, context, engine)
+        if str(config_props) == "":
+            # Config props are empty: there was a critical error in config
+            # export, we can't render
+            raise Exception("Errors in config, check error log")
+
+        # Init config cache (convert to string here because config_props gets
+        # changed below)
+        self.config_cache.diff(str(config_props))
+
+        # Imagepipeline
+        imagepipeline_props = imagepipeline.convert(scene, context)
+        self.imagepipeline_cache.diff(
+            imagepipeline_props
+        )  # Init imagepipeline cache
+        # Add imagepipeline to config props
+        config_props.Set(imagepipeline_props)
+
+        # Halt conditions
+        halt_props = halt.convert(scene)
+        self.halt_cache.diff(halt_props)
+        config_props.Set(halt_props)
+
+        return config_props
+
+    def is_world_volume_removed(self, depsgraph):
+        """
+        LuxCore can't unset the default world volume of a scene, so a full export
+        is necessary if this returns True.
+        """
+        world = depsgraph.scene_eval.world
+        return self.has_world_volume and not (world and world.luxcore.volume)
+
+    def update_kept_scene(self, depsgraph, context, changes):
+        """
+        Viewport only: apply scene edits to the exported LuxCore scene while no
+        session is running. Needed even if only a render setting was edited:
+        Blender then also reports all objects that depend on the scene, e.g.
+        through a driver.
+
+        Returns False if a full export is necessary.
+        """
+        if self.luxcore_scene is None or self.is_world_volume_removed(depsgraph):
+            return False
+        if not changes & Change.REQUIRES_SCENE_EDIT:
+            return True
+
+        self.scene = depsgraph.scene_eval
+        self.node_cache.clear()
+        try:
+            props = self._update_scene(
+                depsgraph, context, changes, self.luxcore_scene
+            )
+            self.luxcore_scene.Parse(props)
+            return True
+        except Exception as error:
+            print("[Exporter] Could not update the kept scene:", error)
+            return False
+        finally:
+            # Do not hold reference to temporary data
+            self.scene = None
+
+    def restart_session(self, depsgraph, context):
+        """
+        Viewport only: create a new session with the current film size and
+        render settings on the already exported LuxCore scene. The old session
+        has to be stopped before.
+
+        A new RenderConfig is created every time, because parsing the new
+        properties into the old one leaks memory (see issue #577).
+
+        Returns None if a full export is necessary.
+        """
+        scene = depsgraph.scene_eval
+        policy_props = scene.luxcore.config.image_resize_policy.convert()
+        if str(policy_props) != self.image_resize_policy:
+            # Only evaluated when the images are loaded
+            return None
+
+        self.scene = scene
+        self.node_cache.clear()
+
+        try:
+            # The screen window of the camera depends on the film size
+            self.camera_cache.diff(self, scene, depsgraph, context)
+            self.luxcore_scene.Parse(self.camera_cache.props)
+
+            config_props = self._convert_config(scene, context)
+            renderconfig = pyluxcore.RenderConfig(
+                config_props, self.luxcore_scene
+            )
+
+            engine_type = config_props.Get("renderengine.type").GetString()
+            if (
+                engine_type.endswith("OCL")
+                and not renderconfig.HasCachedKernels()
+            ):
+                # create_session() compiles the kernels and informs the user
+                return None
+
+            return pyluxcore.RenderSession(renderconfig)
+        finally:
+            # Do not hold reference to temporary data
+            self.scene = None
 
     def get_viewport_changes(self, depsgraph, context=None):
         self.scene = depsgraph.scene_eval
@@ -564,8 +664,12 @@ class Exporter(object):
                     exported_obj = self.object_cache2.exported_objects.pop(key)
                     exported_obj.delete(luxcore_scene)
                 except KeyError:
-                    # This is ok, not every exportable object is added to exported_objects
-                    pass
+                    # This is ok, not every exportable object is added to exported_objects.
+                    # Hair curves are only in exported_hair, their LuxCore object
+                    # has the name of the shape.
+                    lux_hair = self.object_cache2.exported_hair.pop(key, None)
+                    if lux_hair:
+                        luxcore_scene.DeleteObject(lux_hair)
 
             if self.visibility_cache.objects_to_remove:
                 # luxcore_scene.RemoveUnusedMeshes()  # TODO for some reason this deletes even some meshes that are still in use
