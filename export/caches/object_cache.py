@@ -69,6 +69,40 @@ def needs_edge_detector_shape(node_tree):
     return False
 
 
+def uses_shape_modifiers(node_tree):
+    """True if define_shapes() defines at least one shape for this node tree"""
+    output_node = get_active_output(node_tree)
+    return bool(
+        (output_node and output_node.inputs["Shape"].is_linked)
+        or uses_pointiness(node_tree)
+        or uses_random_per_island_uniform_float(node_tree)
+        or uses_random_per_island_int(node_tree)
+        or needs_edge_detector_shape(node_tree)
+    )
+
+
+def needs_own_shapes(obj):
+    """True if obj can't share the final shapes of its mesh with other objects.
+
+    The cached mesh contains the shapes that were defined for the materials of the
+    first object (displacement, pointiness etc.). A material linked to the object
+    instead of the mesh can need different ones.
+    """
+    original = obj.original
+    for index, slot in enumerate(original.material_slots):
+        if slot.link != "OBJECT":
+            continue
+        mesh_mats = original.data.materials
+        mesh_mat = mesh_mats[index] if index < len(mesh_mats) else None
+        if slot.material == mesh_mat:
+            continue
+        for mat in (slot.material, mesh_mat):
+            node_tree = mat.luxcore.node_tree if mat else None
+            if node_tree and uses_shape_modifiers(node_tree):
+                return True
+    return False
+
+
 def uses_displacement(obj):
     for mat_slot in obj.material_slots:
         mat = mat_slot.material
@@ -410,6 +444,7 @@ class ObjectCache2:
         jobs = []       # (obj, mesh_key, transform, is_viewport_render, use_instancing)
         job_obj_keys = []
         seen_dupli_originals = set()
+        queued_mesh_keys = set()
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
             if (
@@ -474,8 +509,15 @@ class ObjectCache2:
                 or uses_object_local_mapping(obj)
             )
             mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
-            if use_instancing and mesh_key in self.exported_meshes:
-                continue  # already cached, the main loop will use the cache
+            if use_instancing:
+                if (
+                    mesh_key in self.exported_meshes
+                    or mesh_key in queued_mesh_keys
+                ):
+                    # Already cached or converted by an earlier job, the main
+                    # loop will use the cache
+                    continue
+                queued_mesh_keys.add(mesh_key)
             # Store a persistent reference owned by bpy.data (obj.original): the
             # DepsgraphObjectInstance wrappers from the pre-pass iteration must
             # not be kept past the loop.
@@ -774,7 +816,10 @@ class ObjectCache2:
         modified = utils.has_deforming_modifiers(obj.original)
         source = (
             obj.original.data
-            if (use_instancing and not (modified or obj.type == "META"))
+            if (
+                use_instancing
+                and not (modified or obj.type == "META" or needs_own_shapes(obj))
+            )
             else obj.original
         )
         key = utils.get_luxcore_name(source, is_viewport_render)
