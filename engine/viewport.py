@@ -1,3 +1,4 @@
+import _thread
 from time import time
 
 _needs_reload = "bpy" in locals()
@@ -55,12 +56,35 @@ def force_session_restart(engine):
     like a viewport resize or renderengine settings edit, now causes a memory
     leak. I have not been able to track it down. (The original code is in
     export/__init__.py in the method _update_config()) As a workaround, I stop
-    and delete the session to trigger a full re-export of the scene and a fresh
-    restart of the viewport render.
+    and delete the session to trigger a fresh restart of the viewport render.
+
+    The new session uses the already exported LuxCore scene if
+    engine.keep_scene is True. Otherwise, the whole scene is exported again.
     """
     if engine.session is not None:
         engine.session.Stop()
         engine.session = None
+
+
+def restart_session(engine, context, depsgraph):
+    """
+    Try to start a new session on the already exported LuxCore scene.
+    Returns False if a full export is necessary.
+    """
+    try:
+        print("[Engine/Viewport] New session, keeping the exported scene")
+        session = engine.exporter.restart_session(depsgraph, context)
+    except Exception as error:
+        print("[Engine/Viewport] Could not keep the exported scene:", error)
+        return False
+
+    if session is None:
+        return False
+
+    engine.session = session
+    engine.starting_session = True
+    _thread.start_new_thread(start_session, (engine,))
+    return True
 
 
 def view_update(engine, context, depsgraph, changes=None):
@@ -76,6 +100,14 @@ def view_update(engine, context, depsgraph, changes=None):
         if not engine.viewport_starting_message_shown:
             # Let one engine.view_draw() happen so it shows a message in the UI
             return
+
+        if engine.keep_scene and len(depsgraph.updates) > 0:
+            # The scene might have been edited while no session was running.
+            # Check this before the early returns below, so no edit is missed.
+            changes = engine.exporter.get_changes(depsgraph, context)
+            engine.keep_scene = engine.exporter.update_kept_scene(
+                depsgraph, context, changes
+            )
 
         if not engine.is_first_viewport_start:
             filmsize = utils.calc_filmsize(depsgraph.scene_eval, context)
@@ -101,6 +133,11 @@ def view_update(engine, context, depsgraph, changes=None):
             else:
                 pyluxcore.SetLogHandler(LuxCoreLog.silent)
 
+        keep_scene = engine.keep_scene
+        engine.keep_scene = False
+        if keep_scene and restart_session(engine, context, depsgraph):
+            return
+
         try:
             print("=" * 50)
             print("[Engine/Viewport] New session")
@@ -111,7 +148,6 @@ def view_update(engine, context, depsgraph, changes=None):
             # Start in separate thread to avoid blocking the UI
             engine.starting_session = True
             engine.is_first_viewport_start = False
-            import _thread
 
             _thread.start_new_thread(start_session, (engine,))
         except Exception as error:
@@ -144,6 +180,9 @@ def view_update(engine, context, depsgraph, changes=None):
             # Only restart the session if the view transform didn't change by
             # itself
             force_session_restart(engine)
+            engine.keep_scene = engine.exporter.update_kept_scene(
+                depsgraph, context, changes
+            )
             return
         s = time()
         # We have to re-assign the session because it might have been replaced
@@ -228,7 +267,10 @@ def view_draw(engine, context, depsgraph):
     if changes & export.Change.REQUIRES_VIEW_UPDATE:
         engine.tag_redraw()
         # view_update(engine, context, depsgraph, changes)  # Disabled, see comment on force_session_restart()
+        # Only config and camera were checked here, scene edits are detected in
+        # the next view_update()
         force_session_restart(engine)
+        engine.keep_scene = True
         return
     elif changes & (export.Change.CAMERA | export.Change.MATERIAL):
         # Only update in view_draw if it is a camera update,
