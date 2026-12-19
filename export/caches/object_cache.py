@@ -410,6 +410,7 @@ class ObjectCache2:
         jobs = []       # (obj, mesh_key, transform, is_viewport_render, use_instancing)
         job_obj_keys = []
         seen_dupli_originals = set()
+        queued_mesh_keys = set()
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
             if (
@@ -474,8 +475,15 @@ class ObjectCache2:
                 or uses_object_local_mapping(obj)
             )
             mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
-            if use_instancing and mesh_key in self.exported_meshes:
-                continue  # already cached, the main loop will use the cache
+            if use_instancing:
+                if (
+                    mesh_key in self.exported_meshes
+                    or mesh_key in queued_mesh_keys
+                ):
+                    # Already cached or converted by an earlier job, the main
+                    # loop will use the cache
+                    continue
+                queued_mesh_keys.add(mesh_key)
             # Store a persistent reference owned by bpy.data (obj.original): the
             # DepsgraphObjectInstance wrappers from the pre-pass iteration must
             # not be kept past the loop.
