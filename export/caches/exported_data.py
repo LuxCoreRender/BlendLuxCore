@@ -27,6 +27,8 @@ class ExportedObject(ExportedData):
         self.parts = []
         self.visible_to_camera = visible_to_camera
         self.obj_id = obj_id
+        # Viewport: the geometry changed, has to be converted again
+        self.outdated = False
 
         # Note: a mesh can be exported as several submeshes (UV islands) that
         # share the same material, so the part index is needed to make the

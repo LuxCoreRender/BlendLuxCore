@@ -369,6 +369,9 @@ class ObjectCache2:
         self._mat_memo = {}
         self.exported_meshes = {}
         self.exported_hair = {}
+        # Viewport only: meshes of instances with their own geometry (Geometry
+        # Nodes), {pointer of the original instancer object: set of mesh keys}
+        self.own_geometry_keys = {}
         # Keys of lights that were re-exported in the last update() pass.
         # Used by the world update (see Exporter._reexport_sky3_sun) to
         # avoid re-exporting the same light twice.
@@ -432,6 +435,13 @@ class ObjectCache2:
                     continue
             else:
                 if not utils.is_instance_visible(dg_obj_instance, obj, context):
+                    continue
+                # Viewport: same as above, leave Geometry Nodes instances with
+                # their own geometry to the main loop
+                if (
+                    dg_obj_instance.is_instance
+                    and obj.data != obj.original.evaluated_get(depsgraph).data
+                ):
                     continue
             if obj.type not in MESH_OBJECTS or obj.data is None:
                 continue
@@ -721,6 +731,42 @@ class ObjectCache2:
         #     else:
         #         print(key, "mesh is None")
 
+    def _get_instance_mesh_key(
+        self, dg_obj_instance, obj, depsgraph, use_instancing, is_viewport_render
+    ):
+        """Like _get_mesh_key(), but Geometry Nodes instances that carry their own
+        geometry get their own key. For them obj.original is the instancer itself,
+        so with the normal key every instance got the mesh of the instancer (or
+        nothing, if that mesh is empty)."""
+        if (
+            is_viewport_render
+            and dg_obj_instance.is_instance
+            and obj.type == "MESH"
+            and obj.data is not None
+        ):
+            original = obj.original
+            data_ptr = obj.data.as_pointer()
+            base = original.evaluated_get(depsgraph).data
+            if base is None or base.as_pointer() != data_ptr:
+                orig_ptr = original.as_pointer()
+                mesh_key = f"{orig_ptr}_geo{data_ptr}_instance"
+                self.own_geometry_keys.setdefault(orig_ptr, set()).add(mesh_key)
+                return mesh_key
+        return self._get_mesh_key(obj, use_instancing, is_viewport_render)
+
+    def _drop_own_geometry(self, orig_ptr):
+        """The instancer was evaluated again: data pointers of its instances can be
+        reused for other meshes, so convert them again."""
+        mesh_keys = self.own_geometry_keys.pop(orig_ptr, None)
+        if not mesh_keys:
+            return
+        for mesh_key in mesh_keys:
+            self.exported_meshes.pop(mesh_key, None)
+        prefix = str(orig_ptr) + "_"
+        for obj_key, exported_obj in self.exported_objects.items():
+            if obj_key.startswith(prefix):
+                exported_obj.outdated = True
+
     def _get_mesh_key(self, obj, use_instancing, is_viewport_render=True):
         # Important: we need the data of the original object, not the evaluated one.
         # The instancing state has to be part of the key because a non-instanced mesh
@@ -958,7 +1004,9 @@ class ObjectCache2:
             or uses_object_local_mapping(obj)
         )
 
-        mesh_key = self._get_mesh_key(obj, use_instancing, is_viewport_render)
+        mesh_key = self._get_instance_mesh_key(
+            dg_obj_instance, obj, depsgraph, use_instancing, is_viewport_render
+        )
 
         prefetched_meshes = getattr(self, "_prefetched_meshes", None)
         if prefetched_meshes is not None and obj_key in prefetched_meshes:
@@ -1103,6 +1151,13 @@ class ObjectCache2:
                     and dg_update.id.type == "LIGHT"):
                 updated_light_ptrs.add(utils.make_key(dg_update.id))
 
+        if self.own_geometry_keys:
+            for dg_update in depsgraph.updates:
+                if dg_update.is_updated_geometry and isinstance(
+                    dg_update.id, bpy.types.Object
+                ):
+                    self._drop_own_geometry(dg_update.id.original.as_pointer())
+
         # Geometry updates (mesh edit, modifier edit etc.)
         if depsgraph.id_type_updated("OBJECT"):
             for dg_update in depsgraph.updates:
@@ -1231,10 +1286,14 @@ class ObjectCache2:
                 continue
 
             obj_key = utils.make_key_from_instance(dg_obj_instance)
-            mesh_key = self._get_mesh_key(obj, use_instancing)
+            mesh_key = self._get_instance_mesh_key(
+                dg_obj_instance, obj, depsgraph, use_instancing, is_viewport_render
+            )
 
+            old_obj = self.exported_objects.get(obj_key)
+            outdated = getattr(old_obj, "outdated", False)
             if (
-                obj_key in self.exported_objects and obj.type != "LIGHT"
+                old_obj is not None and obj.type != "LIGHT" and not outdated
             ) and not mesh_key in redefine_objs_with_these_mesh_keys:
                 exported_obj = self.exported_objects[obj_key]
                 updated = False
@@ -1270,6 +1329,8 @@ class ObjectCache2:
                 continue
             else:
                 # Object is new and not in LuxCore yet, or it is a light, do a full export
+                if outdated:
+                    self.exported_objects.pop(obj_key)
                 self._convert_obj(
                     exporter,
                     dg_obj_instance,
@@ -1279,5 +1340,14 @@ class ObjectCache2:
                     scene_props,
                     is_viewport_render,
                 )
+                if outdated:
+                    # Parts with the same name are overwritten. Only delete the
+                    # parts that the new geometry does not have (DeleteObject()
+                    # is slow with many instances)
+                    new_obj = self.exported_objects.get(obj_key)
+                    new_names = {part.lux_obj for part in new_obj.parts} if new_obj else set()
+                    for part in old_obj.parts:
+                        if part.lux_obj not in new_names:
+                            luxcore_scene.DeleteObject(part.lux_obj)
 
         # self._debug_info()
