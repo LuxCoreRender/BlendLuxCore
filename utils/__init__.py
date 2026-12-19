@@ -433,7 +433,23 @@ def visible_to_camera(dg_obj_instance, is_viewport_render, view_layer=None):
         return False
     if is_viewport_render:
         obj = obj.original
-    return not obj.indirect_only_get(view_layer=view_layer)
+    # Same as Cycles: holdout has priority over indirect only
+    return obj.holdout_get(view_layer=view_layer) or not obj.indirect_only_get(
+        view_layer=view_layer
+    )
+
+
+def is_holdout(dg_obj_instance, is_viewport_render, view_layer=None):
+    """True if the object, or its collection in this view layer, is a holdout.
+    Instances use the setting of their instancer, like in Cycles."""
+    obj = (
+        dg_obj_instance.parent
+        if dg_obj_instance.is_instance
+        else dg_obj_instance.object
+    )
+    if is_viewport_render:
+        obj = obj.original
+    return obj.holdout_get(view_layer=view_layer)
 
 
 def get_theme(context):

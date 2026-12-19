@@ -18,7 +18,7 @@ class ExportedData:
 
 
 class ExportedObject(ExportedData):
-    def __init__(self, lux_name_base, mesh_definitions, mat_names, transform, visible_to_camera, obj_id=-1, display_name=None):
+    def __init__(self, lux_name_base, mesh_definitions, mat_names, transform, visible_to_camera, obj_id=-1, display_name=None, holdout=False):
         self.transform = transform
         # User-facing name (plain Blender object name); part names derive from
         # lux_name_base and contain internal details (pointers, part indices)
@@ -26,6 +26,7 @@ class ExportedObject(ExportedData):
         self.display_name = display_name if display_name is not None else lux_name_base
         self.parts = []
         self.visible_to_camera = visible_to_camera
+        self.holdout = holdout
         self.obj_id = obj_id
         # Viewport: the geometry changed, has to be converted again
         self.outdated = False
@@ -80,6 +81,11 @@ class ExportedObject(ExportedData):
                 ids,
                 transformation,
             )
+            if self.holdout:
+                # Rarely used, so it is not part of SetObjects
+                scene_props.SetAll(
+                    {f"scene.objects.{name}.holdout": True for name in self.obj_names}
+                )
         else:
             scene_props.Set(self.get_props())
 
@@ -91,6 +97,7 @@ class ExportedObject(ExportedData):
             definitions[part.lux_obj + ".shape"] = part.lux_shape
             definitions[part.lux_obj + ".material"] = part.lux_mat
             definitions[part.lux_obj + ".camerainvisible"] = not self.visible_to_camera
+            definitions[part.lux_obj + ".holdout"] = self.holdout
             if self.obj_id != -1:
                 definitions[part.lux_obj + ".id"] = self.obj_id
 

@@ -370,6 +370,22 @@ def _update_stats(
     engine.update_progress(current_index / total_object_count)
 
 
+def get_camera_flags(view_layer, is_viewport_render):
+    """Objects that are not simply visible to the camera:
+    {pointer of the original object: (visible to camera, holdout)}"""
+    camera_flags = {}
+    for obj in view_layer.objects:
+        if is_viewport_render:
+            obj = obj.original
+        holdout = obj.holdout_get(view_layer=view_layer)
+        visible = obj.luxcore.visible_to_camera and (
+            holdout or not obj.indirect_only_get(view_layer=view_layer)
+        )
+        if holdout or not visible:
+            camera_flags[obj.original.as_pointer()] = (visible, holdout)
+    return camera_flags
+
+
 def get_obj_count_estimate(depsgraph):
     # This is faster than len(depsgraph.object_instances)
     # TODO: count dupliverts and dupliframes
@@ -406,6 +422,8 @@ class ObjectCache2:
         # Viewport only: meshes of instances with their own geometry (Geometry
         # Nodes), {pointer of the original instancer object: set of mesh keys}
         self.own_geometry_keys = {}
+        # Result of get_camera_flags() for the exported objects
+        self.camera_flags = {}
         # Keys of lights that were re-exported in the last update() pass.
         # Used by the world update (see Exporter._reexport_sky3_sun) to
         # avoid re-exporting the same light twice.
@@ -547,6 +565,11 @@ class ObjectCache2:
         # Dupli stats are throttled by wall time (not by index): scenes with
         # few object_instances would otherwise show no progress at all
         last_dupli_stats = time()
+        # Duplicates copy the camera visibility and holdout flags of their source
+        # object, so instancers with different flags need separate groups. The
+        # mesh is still shared. Empty in most scenes (no cost per instance).
+        camera_flags = get_camera_flags(view_layer, is_viewport_render)
+        self.camera_flags = camera_flags
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
 
@@ -571,10 +594,19 @@ class ObjectCache2:
                     )
                     last_dupli_stats = time()
 
+                dupli_key = obj.original.as_pointer()
+                if camera_flags:
+                    dupli_key = (
+                        dupli_key,
+                        camera_flags.get(
+                            dg_obj_instance.parent.original.as_pointer()
+                        ),
+                    )
+
                 try:
                     # The code in this try block is performance-critical, as it is
                     # executed most often when exporting millions of instances.
-                    duplis = instances[obj.original.as_pointer()]
+                    duplis = instances[dupli_key]
                     # If duplis is None, then a non-exportable object like a curve with zero faces is being duplicated
                     if duplis:
                         obj_id = dg_obj_instance.object.original.luxcore.id
@@ -622,12 +654,12 @@ class ObjectCache2:
                     if exported_obj:
                         # Note, the transformation matrix and object ID of this first instance is not added
                         # to the duplication list, since it already exists in the scene
-                        instances[obj.original.as_pointer()] = Duplis(
+                        instances[dupli_key] = Duplis(
                             exported_obj
                         )
                     else:
                         # Could not export the object, happens e.g. with curve objects with zero faces
-                        instances[obj.original.as_pointer()] = None
+                        instances[dupli_key] = None
             else:
                 # This code is for singular objects and for duplis that should be movable later in a viewport render
                 if not utils.is_instance_visible(
@@ -896,6 +928,9 @@ class ObjectCache2:
                                 is_for_duplication,
                                 dg_obj_instance.matrix_world,
                                 False,
+                                utils.is_holdout(
+                                    dg_obj_instance, is_viewport_render, view_layer
+                                ),
                             )
 
                         # TODO handle case when exported_stuff is None
@@ -1004,6 +1039,9 @@ class ObjectCache2:
                         is_for_duplication,
                         dg_obj_instance.matrix_world,
                         settings.luxcore.hair.instancing == "enabled",
+                        utils.is_holdout(
+                            dg_obj_instance, is_viewport_render, view_layer
+                        ),
                     )
 
                 # TODO handle case when exported_stuff is None
@@ -1168,16 +1206,27 @@ class ObjectCache2:
                 ),
                 obj_id,
                 display_name=obj.name,
+                holdout=utils.is_holdout(
+                    dg_obj_instance, is_viewport_render, view_layer
+                ),
             )
 
     def diff(self, depsgraph):
         only_scene = len(depsgraph.updates) == 1 and isinstance(
             depsgraph.updates[0].id, bpy.types.Scene
         )
-        return depsgraph.id_type_updated("OBJECT") and not only_scene
+        if depsgraph.id_type_updated("OBJECT") and not only_scene:
+            return True
+        # Blender only reports the scene as updated when holdout or indirect only
+        # is toggled on a collection
+        return (
+            depsgraph.id_type_updated("SCENE")
+            and get_camera_flags(depsgraph.view_layer_eval, False) != self.camera_flags
+        )
 
     def update(self, exporter, depsgraph, luxcore_scene, scene_props, context):
         is_viewport_render = bool(context)
+        self.camera_flags = get_camera_flags(depsgraph.view_layer_eval, False)
         redefine_objs_with_these_mesh_keys = []
         # Always instance in viewport so we can move objects around
         use_instancing = True
@@ -1361,6 +1410,11 @@ class ObjectCache2:
                     exported_obj.visible_to_camera = utils.visible_to_camera(
                         dg_obj_instance, is_viewport_render
                     )
+                    updated = True
+
+                holdout = utils.is_holdout(dg_obj_instance, is_viewport_render)
+                if exported_obj.holdout != holdout:
+                    exported_obj.holdout = holdout
                     updated = True
 
                 if updated:
