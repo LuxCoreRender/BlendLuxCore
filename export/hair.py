@@ -450,9 +450,6 @@ def convert_hair_curves(
     copy_uvs = settings.copy_uv_coords
 
     if export_color != "none" or uvs_needed:
-        emitter_mesh = obj.parent.to_mesh(depsgraph=depsgraph)
-        vertex_colors = emitter_mesh.vertex_colors
-
         if export_color == "uv_texture_map" and image:
             try:
                 image_filename = ImageExporter.export(
@@ -471,21 +468,30 @@ def convert_hair_curves(
         #                                 strands_count, start, dupli_count, mod, num_children)
 
         if uvs_needed:
-            uvs = np.fromiter(
-                (
-                    elem
-                    for uv_coord in obj.data.attributes[
-                        "surface_uv_coordinate"
-                    ].data
-                    for elem in uv_coord.vector
-                ),
-                dtype=np.float32,
-            )
+            # The attribute is missing if the hair was not grown on a surface
+            attribute = obj.data.attributes.get("surface_uv_coordinate")
+            if attribute:
+                uvs = np.fromiter(
+                    (
+                        elem
+                        for uv_coord in attribute.data
+                        for elem in uv_coord.vector
+                    ),
+                    dtype=np.float32,
+                )
 
     if len(uvs) == 0:
         copy_uvs = False
+        # LuxCore raises an error if an image is passed without UVs
+        image_filename = ""
 
-    transformation = None
+    # The points are in object space. Without instancing the LuxCore object has
+    # no transformation, so it has to be baked into the points
+    if is_for_duplication:
+        transformation = None
+    else:
+        transformation = utils.luxutils.matrix_to_list(obj.matrix_world)
+
     success = luxcore_scene.DefineBlenderCurveStrands(
         lux_shape_name,
         points_per_strand,
