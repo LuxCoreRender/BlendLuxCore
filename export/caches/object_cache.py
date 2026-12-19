@@ -1329,7 +1329,8 @@ class ObjectCache2:
                 continue
             else:
                 # Object is new and not in LuxCore yet, or it is a light, do a full export
-                if outdated:
+                replaced = old_obj is not None and obj.type != "LIGHT"
+                if replaced:
                     self.exported_objects.pop(obj_key)
                 self._convert_obj(
                     exporter,
@@ -1340,7 +1341,7 @@ class ObjectCache2:
                     scene_props,
                     is_viewport_render,
                 )
-                if outdated:
+                if replaced:
                     # Parts with the same name are overwritten. Only delete the
                     # parts that the new geometry does not have (DeleteObject()
                     # is slow with many instances)
