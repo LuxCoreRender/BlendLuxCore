@@ -424,6 +424,9 @@ class ObjectCache2:
         self.own_geometry_keys = {}
         # Result of get_camera_flags() for the exported objects
         self.camera_flags = {}
+        self.bulk_instancers = set()
+        self.rebuild_duplis = False
+        self._next_camera_flags = None
         # Keys of lights that were re-exported in the last update() pass.
         # Used by the world update (see Exporter._reexport_sky3_sun) to
         # avoid re-exporting the same light twice.
@@ -595,6 +598,9 @@ class ObjectCache2:
                     last_dupli_stats = time()
 
                 dupli_key = obj.original.as_pointer()
+                if is_viewport_render:
+                    # These copies cannot be edited individually in update().
+                    self.bulk_instancers.add(dg_obj_instance.parent.original.as_pointer())
                 if camera_flags:
                     dupli_key = (
                         dupli_key,
@@ -970,6 +976,18 @@ class ObjectCache2:
                     dg_obj_instance.matrix_world.copy(),
                     is_viewport_render,
                 )
+                if isinstance(exported_stuff, ExportedObject):
+                    # An area light is a mesh. Keep its own visibility restrictions.
+                    visible = exported_stuff.visible_to_camera and utils.visible_to_camera(
+                        dg_obj_instance, is_viewport_render, view_layer
+                    )
+                    holdout = utils.is_holdout(dg_obj_instance, is_viewport_render, view_layer)
+                    exported_stuff.visible_to_camera = visible
+                    exported_stuff.holdout = holdout
+                    exported_stuff.area_flags = self.camera_flags.get(obj.original.as_pointer())
+                    prefix = "scene.objects." + exported_stuff.obj_names[0] + "."
+                    props.Set(pyluxcore.Property(prefix + "camerainvisible", not visible))
+                    props.Set(pyluxcore.Property(prefix + "holdout", holdout))
 
         # Convert hair
         for psys in obj.particle_systems:
@@ -1215,18 +1233,26 @@ class ObjectCache2:
         only_scene = len(depsgraph.updates) == 1 and isinstance(
             depsgraph.updates[0].id, bpy.types.Scene
         )
-        if depsgraph.id_type_updated("OBJECT") and not only_scene:
-            return True
-        # Blender only reports the scene as updated when holdout or indirect only
-        # is toggled on a collection
-        return (
-            depsgraph.id_type_updated("SCENE")
-            and get_camera_flags(depsgraph.view_layer_eval, False) != self.camera_flags
+        self.rebuild_duplis = False
+        self._next_camera_flags = None
+        objects_changed = depsgraph.id_type_updated("OBJECT") and not only_scene
+        if not objects_changed and not depsgraph.id_type_updated("SCENE"):
+            return False
+
+        flags = get_camera_flags(depsgraph.view_layer_eval, False)
+        self.rebuild_duplis = any(
+            flags.get(ptr) != self.camera_flags.get(ptr) for ptr in self.bulk_instancers
         )
+        self._next_camera_flags = flags
+        return objects_changed or flags != self.camera_flags
 
     def update(self, exporter, depsgraph, luxcore_scene, scene_props, context):
         is_viewport_render = bool(context)
-        self.camera_flags = get_camera_flags(depsgraph.view_layer_eval, False)
+        # Visibility changes can also request an update without a scene edit.
+        self.camera_flags = self._next_camera_flags
+        self._next_camera_flags = None
+        if self.camera_flags is None:
+            self.camera_flags = get_camera_flags(depsgraph.view_layer_eval, False)
         redefine_objs_with_these_mesh_keys = []
         # Always instance in viewport so we can move objects around
         use_instancing = True
@@ -1350,7 +1376,8 @@ class ObjectCache2:
                                 # when the psys is updated (e.g. because some hair moves)
                                 psys_key = make_psys_key(obj, psys, True)
                                 del self.exported_hair[psys_key]
-                    elif obj.type == "LIGHT":
+                    elif obj.type == "LIGHT" and obj.data.type != "AREA":
+                        # Area lights need the instance and layer in the loop below.
                         obj_key = utils.make_key(obj)
                         props, exported_stuff = light.convert_light(
                             exporter,
@@ -1422,7 +1449,10 @@ class ObjectCache2:
             elif obj.type == "LIGHT" and not dg_obj_instance.is_instance and (
                     obj_key in reexported_light_keys
                     or (obj_key in self.exported_objects
-                        and utils.make_key(dg_obj_instance.object) not in updated_light_ptrs)):
+                        and utils.make_key(dg_obj_instance.object) not in updated_light_ptrs
+                        and (obj.data.type != "AREA" or
+                             getattr(old_obj, "area_flags", None) ==
+                             self.camera_flags.get(obj.original.as_pointer())))):
                 # Already exported light that was not updated, nothing to do.
                 # (Instanced lights are always re-exported because we can not
                 # tell if their emitter moved)
