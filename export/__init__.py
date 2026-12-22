@@ -58,9 +58,10 @@ class Change:
     WORLD = 1 << 5
     IMAGEPIPELINE = 1 << 6
     HALT = 1 << 7
+    REBUILD_DUPLIS = 1 << 8
 
     REQUIRES_SCENE_EDIT = CAMERA | OBJECT | MATERIAL | VISIBILITY | WORLD
-    REQUIRES_VIEW_UPDATE = CONFIG
+    REQUIRES_VIEW_UPDATE = CONFIG | REBUILD_DUPLIS
     REQUIRES_SESSION_PARSE = IMAGEPIPELINE | HALT
 
     @staticmethod
@@ -446,6 +447,8 @@ class Exporter(object):
 
         Returns False if a full export is necessary.
         """
+        if changes & Change.REBUILD_DUPLIS:
+            return False
         if self.luxcore_scene is None or self.is_world_volume_removed(depsgraph):
             return False
         if not changes & Change.REQUIRES_SCENE_EDIT:
@@ -537,6 +540,8 @@ class Exporter(object):
 
             if self.object_cache2.diff(depsgraph):
                 changes |= Change.OBJECT
+                if self.object_cache2.rebuild_duplis:
+                    changes |= Change.REBUILD_DUPLIS
 
             if self.material_cache.diff(depsgraph):
                 changes |= Change.MATERIAL

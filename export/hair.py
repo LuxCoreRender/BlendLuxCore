@@ -367,6 +367,7 @@ def set_hair_props(
     is_for_duplication,
     instance_matrix_world,
     use_instancing,
+    holdout=False,
 ):
     prefix = "scene.objects." + lux_obj + "."
 
@@ -375,6 +376,7 @@ def set_hair_props(
     scene_props.Set(
         pyluxcore.Property(prefix + "camerainvisible", not visible_to_camera)
     )
+    scene_props.Set(pyluxcore.Property(prefix + "holdout", holdout))
 
     if is_for_duplication:
         scene_props.Set(

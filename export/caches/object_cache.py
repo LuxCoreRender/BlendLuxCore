@@ -370,6 +370,22 @@ def _update_stats(
     engine.update_progress(current_index / total_object_count)
 
 
+def get_camera_flags(view_layer, is_viewport_render):
+    """Objects that are not simply visible to the camera:
+    {pointer of the original object: (visible to camera, holdout)}"""
+    camera_flags = {}
+    for obj in view_layer.objects:
+        if is_viewport_render:
+            obj = obj.original
+        holdout = obj.holdout_get(view_layer=view_layer)
+        visible = obj.luxcore.visible_to_camera and (
+            holdout or not obj.indirect_only_get(view_layer=view_layer)
+        )
+        if holdout or not visible:
+            camera_flags[obj.original.as_pointer()] = (visible, holdout)
+    return camera_flags
+
+
 def get_obj_count_estimate(depsgraph):
     # This is faster than len(depsgraph.object_instances)
     # TODO: count dupliverts and dupliframes
@@ -406,6 +422,11 @@ class ObjectCache2:
         # Viewport only: meshes of instances with their own geometry (Geometry
         # Nodes), {pointer of the original instancer object: set of mesh keys}
         self.own_geometry_keys = {}
+        # Result of get_camera_flags() for the exported objects
+        self.camera_flags = {}
+        self.bulk_instancers = set()
+        self.rebuild_duplis = False
+        self._next_camera_flags = None
         # Keys of lights that were re-exported in the last update() pass.
         # Used by the world update (see Exporter._reexport_sky3_sun) to
         # avoid re-exporting the same light twice.
@@ -547,6 +568,11 @@ class ObjectCache2:
         # Dupli stats are throttled by wall time (not by index): scenes with
         # few object_instances would otherwise show no progress at all
         last_dupli_stats = time()
+        # Duplicates copy the camera visibility and holdout flags of their source
+        # object, so instancers with different flags need separate groups. The
+        # mesh is still shared. Empty in most scenes (no cost per instance).
+        camera_flags = get_camera_flags(view_layer, is_viewport_render)
+        self.camera_flags = camera_flags
         for index, dg_obj_instance in enumerate(depsgraph.object_instances):
             obj = dg_obj_instance.object
 
@@ -571,10 +597,22 @@ class ObjectCache2:
                     )
                     last_dupli_stats = time()
 
+                dupli_key = obj.original.as_pointer()
+                if is_viewport_render:
+                    # These copies cannot be edited individually in update().
+                    self.bulk_instancers.add(dg_obj_instance.parent.original.as_pointer())
+                if camera_flags:
+                    dupli_key = (
+                        dupli_key,
+                        camera_flags.get(
+                            dg_obj_instance.parent.original.as_pointer()
+                        ),
+                    )
+
                 try:
                     # The code in this try block is performance-critical, as it is
                     # executed most often when exporting millions of instances.
-                    duplis = instances[obj.original.as_pointer()]
+                    duplis = instances[dupli_key]
                     # If duplis is None, then a non-exportable object like a curve with zero faces is being duplicated
                     if duplis:
                         obj_id = dg_obj_instance.object.original.luxcore.id
@@ -622,12 +660,12 @@ class ObjectCache2:
                     if exported_obj:
                         # Note, the transformation matrix and object ID of this first instance is not added
                         # to the duplication list, since it already exists in the scene
-                        instances[obj.original.as_pointer()] = Duplis(
+                        instances[dupli_key] = Duplis(
                             exported_obj
                         )
                     else:
                         # Could not export the object, happens e.g. with curve objects with zero faces
-                        instances[obj.original.as_pointer()] = None
+                        instances[dupli_key] = None
             else:
                 # This code is for singular objects and for duplis that should be movable later in a viewport render
                 if not utils.is_instance_visible(
@@ -896,6 +934,9 @@ class ObjectCache2:
                                 is_for_duplication,
                                 dg_obj_instance.matrix_world,
                                 False,
+                                utils.is_holdout(
+                                    dg_obj_instance, is_viewport_render, view_layer
+                                ),
                             )
 
                         # TODO handle case when exported_stuff is None
@@ -935,6 +976,18 @@ class ObjectCache2:
                     dg_obj_instance.matrix_world.copy(),
                     is_viewport_render,
                 )
+                if isinstance(exported_stuff, ExportedObject):
+                    # An area light is a mesh. Keep its own visibility restrictions.
+                    visible = exported_stuff.visible_to_camera and utils.visible_to_camera(
+                        dg_obj_instance, is_viewport_render, view_layer
+                    )
+                    holdout = utils.is_holdout(dg_obj_instance, is_viewport_render, view_layer)
+                    exported_stuff.visible_to_camera = visible
+                    exported_stuff.holdout = holdout
+                    exported_stuff.area_flags = self.camera_flags.get(obj.original.as_pointer())
+                    prefix = "scene.objects." + exported_stuff.obj_names[0] + "."
+                    props.Set(pyluxcore.Property(prefix + "camerainvisible", not visible))
+                    props.Set(pyluxcore.Property(prefix + "holdout", holdout))
 
         # Convert hair
         for psys in obj.particle_systems:
@@ -1004,6 +1057,9 @@ class ObjectCache2:
                         is_for_duplication,
                         dg_obj_instance.matrix_world,
                         settings.luxcore.hair.instancing == "enabled",
+                        utils.is_holdout(
+                            dg_obj_instance, is_viewport_render, view_layer
+                        ),
                     )
 
                 # TODO handle case when exported_stuff is None
@@ -1168,16 +1224,35 @@ class ObjectCache2:
                 ),
                 obj_id,
                 display_name=obj.name,
+                holdout=utils.is_holdout(
+                    dg_obj_instance, is_viewport_render, view_layer
+                ),
             )
 
     def diff(self, depsgraph):
         only_scene = len(depsgraph.updates) == 1 and isinstance(
             depsgraph.updates[0].id, bpy.types.Scene
         )
-        return depsgraph.id_type_updated("OBJECT") and not only_scene
+        self.rebuild_duplis = False
+        self._next_camera_flags = None
+        objects_changed = depsgraph.id_type_updated("OBJECT") and not only_scene
+        if not objects_changed and not depsgraph.id_type_updated("SCENE"):
+            return False
+
+        flags = get_camera_flags(depsgraph.view_layer_eval, False)
+        self.rebuild_duplis = any(
+            flags.get(ptr) != self.camera_flags.get(ptr) for ptr in self.bulk_instancers
+        )
+        self._next_camera_flags = flags
+        return objects_changed or flags != self.camera_flags
 
     def update(self, exporter, depsgraph, luxcore_scene, scene_props, context):
         is_viewport_render = bool(context)
+        # Visibility changes can also request an update without a scene edit.
+        self.camera_flags = self._next_camera_flags
+        self._next_camera_flags = None
+        if self.camera_flags is None:
+            self.camera_flags = get_camera_flags(depsgraph.view_layer_eval, False)
         redefine_objs_with_these_mesh_keys = []
         # Always instance in viewport so we can move objects around
         use_instancing = True
@@ -1301,7 +1376,8 @@ class ObjectCache2:
                                 # when the psys is updated (e.g. because some hair moves)
                                 psys_key = make_psys_key(obj, psys, True)
                                 del self.exported_hair[psys_key]
-                    elif obj.type == "LIGHT":
+                    elif obj.type == "LIGHT" and obj.data.type != "AREA":
+                        # Area lights need the instance and layer in the loop below.
                         obj_key = utils.make_key(obj)
                         props, exported_stuff = light.convert_light(
                             exporter,
@@ -1363,12 +1439,20 @@ class ObjectCache2:
                     )
                     updated = True
 
+                holdout = utils.is_holdout(dg_obj_instance, is_viewport_render)
+                if exported_obj.holdout != holdout:
+                    exported_obj.holdout = holdout
+                    updated = True
+
                 if updated:
                     scene_props.Set(exported_obj.get_props())
             elif obj.type == "LIGHT" and not dg_obj_instance.is_instance and (
                     obj_key in reexported_light_keys
                     or (obj_key in self.exported_objects
-                        and utils.make_key(dg_obj_instance.object) not in updated_light_ptrs)):
+                        and utils.make_key(dg_obj_instance.object) not in updated_light_ptrs
+                        and (obj.data.type != "AREA" or
+                             getattr(old_obj, "area_flags", None) ==
+                             self.camera_flags.get(obj.original.as_pointer())))):
                 # Already exported light that was not updated, nothing to do.
                 # (Instanced lights are always re-exported because we can not
                 # tell if their emitter moved)
