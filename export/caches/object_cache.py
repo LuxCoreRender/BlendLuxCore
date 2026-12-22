@@ -419,7 +419,7 @@ class ObjectCache2:
         self._mat_memo = {}
         self.exported_meshes = {}
         self.exported_hair = {}
-        # Viewport only: meshes of instances with their own geometry (Geometry
+        # Meshes of instances with their own geometry (Geometry
         # Nodes), {pointer of the original instancer object: set of mesh keys}
         self.own_geometry_keys = {}
         # Result of get_camera_flags() for the exported objects
@@ -597,7 +597,14 @@ class ObjectCache2:
                     )
                     last_dupli_stats = time()
 
-                dupli_key = obj.original.as_pointer()
+                # Geometry Nodes can create instances with different geometry. They
+                # all have the same obj.original (the instancer), so the mesh has
+                # to be part of the key.
+                data = obj.data
+                dupli_key = (
+                    obj.original.as_pointer(),
+                    data.as_pointer() if data else None,
+                )
                 if is_viewport_render:
                     # These copies cannot be edited individually in update().
                     self.bulk_instancers.add(dg_obj_instance.parent.original.as_pointer())
@@ -819,8 +826,7 @@ class ObjectCache2:
         so with the normal key every instance got the mesh of the instancer (or
         nothing, if that mesh is empty)."""
         if (
-            is_viewport_render
-            and dg_obj_instance.is_instance
+            dg_obj_instance.is_instance
             and obj.type == "MESH"
             and obj.data is not None
         ):
