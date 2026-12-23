@@ -81,6 +81,7 @@ classes = (
     general.LUXCORE_OT_switch_to_camera_settings,
     general.LUXCORE_OT_set_suggested_clamping_value,
     general.LUXCORE_OT_update_opencl_devices,
+    general.LUXCORE_OT_reset_kernel_cache,
     general.LUXCORE_OT_add_node,
     general.LUXCORE_OT_attach_sun_to_sky,
     general.LUXCORE_OT_copy_error_to_clipboard,
