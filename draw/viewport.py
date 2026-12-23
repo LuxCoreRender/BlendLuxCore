@@ -147,7 +147,9 @@ class FrameBuffer:
                 sensor_fit,
             )
 
-            base = 0.5 * zoom
+            # The frame size follows the running Blender version (5.3+ fits
+            # the frame inside the region), the offset term keeps the plain zoom
+            base = 0.5 * zoom * utils.calc_view_camera_fit(scene, context)
             if sensor_fit == "AUTO":
                 base *= max(region_width, region_height)
             elif sensor_fit == "HORIZONTAL":
