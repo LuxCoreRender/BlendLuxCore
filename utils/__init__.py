@@ -171,6 +171,49 @@ def calc_filmsize_raw(scene, context=None):
     return width, height
 
 
+def calc_view_camera_fit(scene, context):
+    """
+    Camera view in the viewport: ratio between the camera frame that Blender
+    draws and the frame predicted by the classic formula (frame size along the
+    sensor fit axis = zoom factor * region size along the same axis).
+    It is 1 up to Blender 5.2. Blender 5.3 fits the whole frame inside the region,
+    so the frame can be smaller (e.g. a 16:9 camera in a wide viewport).
+    The frame is measured with Blender's own view matrix, so this follows the
+    rule of the running Blender version without version checks.
+    """
+    try:
+        camera = scene.camera
+        region = context.region
+        rv3d = context.region_data
+        render = scene.render
+
+        xs = []
+        for corner in camera.data.view_frame(scene=scene):
+            p = rv3d.perspective_matrix @ (camera.matrix_world @ corner).to_4d()
+            if p.w <= 1e-9:
+                return 1.0
+            xs.append(p.x / p.w)
+        measured = (max(xs) - min(xs)) * 0.5 * region.width
+
+        zoom = 0.25 * ((math.sqrt(2) + rv3d.view_camera_zoom / 50) ** 2)
+        sensor_fit = camera.data.sensor_fit
+        _, aspect_x, _ = calc_aspect(
+            render.resolution_x * render.pixel_aspect_x,
+            render.resolution_y * render.pixel_aspect_y,
+            sensor_fit,
+        )
+        _, region_aspect_x, _ = calc_aspect(region.width, region.height, sensor_fit)
+        predicted = zoom * (region.width / region_aspect_x) * aspect_x
+        fit = measured / predicted
+    except Exception:
+        return 1.0
+
+    if not (0.01 < fit < 100) or abs(fit - 1) < 1e-4:
+        return 1.0
+    # Rounded so that the film size does not flicker between redraws
+    return round(fit, 5)
+
+
 def calc_filmsize(scene, context=None):
     render = scene.render
     border_min_x, border_max_x, border_min_y, border_max_y = (
@@ -194,6 +237,7 @@ def calc_filmsize(scene, context=None):
             zoom = 0.25 * (
                 (math.sqrt(2) + context.region_data.view_camera_zoom / 50) ** 2
             )
+            zoom *= calc_view_camera_fit(scene, context)
             aspectratio, aspect_x, aspect_y = calc_aspect(
                 render.resolution_x * render.pixel_aspect_x,
                 render.resolution_y * render.pixel_aspect_y,
@@ -314,6 +358,12 @@ def calc_screenwindow(zoom, shift_x, shift_y, scene, context=None):
                 aspectratio, xaspect, yaspect = calc_aspect(
                     width_raw, height_raw, scene.camera.data.sensor_fit
                 )
+                # Blender 5.3+ can draw the camera frame smaller than the
+                # classic formula; the offset in pixels stays the same
+                fit = calc_view_camera_fit(scene, context)
+                zoom /= fit
+                offset_x /= fit
+                offset_y /= fit
 
         else:
             # Normal viewport
