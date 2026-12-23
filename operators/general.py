@@ -1,4 +1,5 @@
 import bpy
+import pyluxcore
 from bpy.props import StringProperty, BoolProperty
 from .utils import init_vol_node_tree, poll_node, use_cycles_settings, use_cycles_material_nodes
 from ..utils.errorlog import LuxCoreErrorLog
@@ -124,6 +125,30 @@ class LUXCORE_OT_update_opencl_devices(bpy.types.Operator):
     def execute(self, context):
         devices = context.scene.luxcore.devices
         devices.init_devices(devices.get_device_props())
+        return {"FINISHED"}
+
+
+class LUXCORE_OT_reset_kernel_cache(bpy.types.Operator):
+    bl_idname = "luxcore.reset_kernel_cache"
+    bl_label = "Reset kernels"
+    bl_description = (
+        "Delete all compiled GPU kernels (CUDA and OpenCL kernel caches). "
+        "They will be recompiled on next use"
+    )
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Reset Kernel Cache", message="Do you really want to reset kernel cache?", icon="WARNING"
+        )
+
+    def execute(self, context):
+        if not hasattr(pyluxcore, "ClearAllKernelCaches"):
+            self.report(
+                {"ERROR"},
+                "This pyluxcore version does not support clearing kernel caches",
+            )
+            return {"CANCELLED"}
+        pyluxcore.ClearAllKernelCaches()
         return {"FINISHED"}
 
 

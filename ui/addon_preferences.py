@@ -187,29 +187,51 @@ class LuxCoreAddonPreferences(AddonPreferences):
         """Draw general settings."""
 
         layout = self.layout
-
         row = layout.row()
         row.label(text="General settings:")
 
+        # Selector
         row = layout.row()
-        row.label(text="GPU API:")
+        split = row.split(factor=SPLIT_FACTOR)
+        split.label(text="GPU API:")
+        gpu_col = split.row()
 
         if utils.luxutils.is_cuda_build():
-            row.prop(self, "gpu_backend", expand=True)
-
-            row = layout.row()
-            split = row.split(factor=SPLIT_FACTOR)
-            split.label(text="Film Device:")
-            split.prop(self, "film_device", text="")
+            gpu_col.prop(self, "gpu_backend", expand=True)
         elif utils.luxutils.is_opencl_build():
-            row.label(text="OpenCL")
+            gpu_col.label(text="OpenCL")
+        else:
+            gpu_col.label(text="Not available in this build")
 
+
+        # Hint
+        gpu_hint = (
+            "GPU device selection is to be made directy in the scene, "
+            "in the Render properties (Devices > GPU Devices panel)"
+        )
+
+        row = layout.row()
+        split = row.split(factor=SPLIT_FACTOR)
+        split.label(text="")
+        hint_col = split.column()
+        hint_col.enabled = False
+        hint_col.label(text=gpu_hint)
+
+        # Film device
+        if utils.luxutils.is_cuda_build() or utils.luxutils.is_opencl_build():
             row = layout.row()
             split = row.split(factor=SPLIT_FACTOR)
             split.label(text="Film Device:")
             split.prop(self, "film_device", text="")
-        else:
-            row.label(text="Not available in this build")
+
+        # Kernel cache
+        row = layout.row()
+        split = row.split(factor=SPLIT_FACTOR)
+        split.label(text="GPU Kernel Cache:")
+        cache_col = split.column()
+        cache_col.operator("luxcore.reset_kernel_cache", text="Reset Kernel Cache")
+
+        layout.separator()
 
         row = layout.row()
         split = row.split(factor=SPLIT_FACTOR)
