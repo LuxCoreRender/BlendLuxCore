@@ -171,7 +171,7 @@ def _convert_cycles_light(exporter, obj, depsgraph, luxcore_scene, transform, is
     definitions["normalizebycolor"] = False
     definitions["importance"] = light.luxcore.importance
 
-    if not light.cycles.cast_shadow:
+    if not light.use_shadow:
         LuxCoreErrorLog.add_warning("Cast Shadow is disabled, but unsupported by LuxCore", obj.name)
 
     props = utils.luxutils.create_props(prefix, definitions)
