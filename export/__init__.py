@@ -102,6 +102,7 @@ class Exporter(object):
         # can be created on it, see restart_session()
         self.luxcore_scene = None
         self.image_resize_policy = None
+        self.legacy = False
         # True if the LuxCore scene has a default world volume
         self.has_world_volume = False
 
@@ -156,6 +157,14 @@ class Exporter(object):
             pyluxcore.Properties(), image_resize_policy_props
         )
         scene_props = pyluxcore.Properties()
+
+        # Compatibility options (have to be parsed before defining any mesh)
+        legacy = scene.luxcore.config.legacy
+        luxcore_scene.Parse(
+            utils.luxutils.create_props(
+                "scene.compatibility.", {"legacynegativescale": legacy}
+            )
+        )
 
         # Camera (needs to be parsed first because it is needed for hair
         # tesselation)
@@ -395,6 +404,7 @@ class Exporter(object):
         if is_viewport_render:
             self.luxcore_scene = luxcore_scene
             self.image_resize_policy = str(image_resize_policy_props)
+            self.legacy = legacy
 
         # Do not hold reference to temporary data
         self.scene = None
@@ -484,6 +494,9 @@ class Exporter(object):
         policy_props = scene.luxcore.config.image_resize_policy.convert()
         if str(policy_props) != self.image_resize_policy:
             # Only evaluated when the images are loaded
+            return None
+        if scene.luxcore.config.legacy != self.legacy:
+            # Only evaluated when the meshes are defined
             return None
 
         self.scene = scene

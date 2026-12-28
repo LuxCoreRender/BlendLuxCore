@@ -556,6 +556,13 @@ class LuxCoreConfig(PropertyGroup):
     seed: IntProperty(name="Seed", default=1, min=1, description=SEED_DESC)
     use_animated_seed: BoolProperty(name="Animated Seed", default=False, description=ANIM_SEED_DESC)
 
+    # Compatibility with scenes made in earlier LuxCore versions (drawn in ui/render/legacy.py)
+    legacy: BoolProperty(name="Legacy", default=False,
+                         description="Keep the behaviour of earlier LuxCore versions, so that old scenes "
+                                     "look the same as before. For example negative scale: the normals of "
+                                     "mirrored objects are flipped, as in LuxCore v2.4 - v2.11. "
+                                     "Leave it disabled for new scenes")
+
     # Min. epsilon settings (drawn in ui/units.py)
     show_min_epsilon: BoolProperty(name="Advanced LuxCore Settings", default=False,
                                     description="Show/Hide advanced LuxCore features. "
