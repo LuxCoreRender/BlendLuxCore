@@ -1,5 +1,5 @@
 from ... import utils
-from . import caches, config, debug, denoiser, devices, errorlog, halt, image_resize_policy, sampling, tools, viewport
+from . import caches, config, debug, denoiser, devices, errorlog, halt, image_resize_policy, legacy, sampling, tools, viewport
 
 classes = (
     caches.LUXCORE_RENDER_PT_caches,
@@ -31,6 +31,7 @@ classes = (
     sampling.LUXCORE_RENDER_PT_sampling_pixel_filtering,
     sampling.LUXCORE_RENDER_PT_sampling_advanced,
     image_resize_policy.LUXCORE_RENDER_PT_image_resize_policy,
+    legacy.LUXCORE_RENDER_PT_legacy,
     tools.LUXCORE_RENDER_PT_tools,
     tools.LUXCORE_RENDER_PT_filesaver,
     viewport.LUXCORE_RENDER_PT_viewport_settings,
