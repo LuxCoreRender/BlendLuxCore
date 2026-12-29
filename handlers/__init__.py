@@ -28,6 +28,10 @@ def register():
     atexit.unregister(exit.handler)
     atexit.register(exit.handler)
 
+    # Temp folders left behind by a crash are only deleted here
+    from ..export.image import remove_old_temp_dirs
+    remove_old_temp_dirs()
+
     bpy.app.handlers.depsgraph_update_post.append(depsgraph_update_post.handler)
     bpy.app.handlers.frame_change_pre.append(frame_change_pre.handler)
     bpy.app.handlers.load_post.append(load_post.handler)

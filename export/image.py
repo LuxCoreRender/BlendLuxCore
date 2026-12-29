@@ -2,14 +2,61 @@
 
 import tempfile
 import os
+import re
+import shutil
+import threading
+import time
 from .. import utils
 from ..utils.log import log
+
+
+# All temp files of one Blender session go into one folder with this prefix.
+# The folder is deleted on exit. After a crash it stays, so old folders are
+# deleted at the next start (see remove_old_temp_dirs).
+TEMP_DIR_PREFIX = "blendluxcore_session_"
+# Exactly the names that tempfile creates (prefix + 8 random characters),
+# so other folders with a similar name are never touched
+_TEMP_DIR_NAME = re.compile(re.escape(TEMP_DIR_PREFIX) + r"[a-z0-9_]{8}")
+# Folders of other running Blender instances must not be deleted: only
+# remove folders that were not changed for this long
+OLD_TEMP_DIR_AGE = 24 * 3600  # seconds
+
+
+def remove_old_temp_dirs():
+    """Delete temp folders that earlier sessions left behind (e.g. a crash).
+
+    Runs in a background thread, as the folders can be large.
+    """
+    def remove():
+        folder = tempfile.gettempdir()
+        now = time.time()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            if not _TEMP_DIR_NAME.fullmatch(entry.name):
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if now - entry.stat().st_mtime < OLD_TEMP_DIR_AGE:
+                    continue
+            except OSError:
+                continue
+            log(f"Deleting old temp folder '{entry.path}'")
+            shutil.rmtree(entry.path, ignore_errors=True)
+
+    threading.Thread(target=remove, daemon=True).start()
 
 
 class ImageExporter:
     """
     This class is a singleton
     """
+
+    # tempfile.TemporaryDirectory of this session, created when needed
+    _temp_dir = None
 
     temp_images = {}
     temp_generated_images = {}
@@ -18,6 +65,15 @@ class ImageExporter:
     # Keys of the images unpacked by unpack_packed_images(): their first
     # _save_to_temp_file() call is the unpack itself, not a skip
     prewarmed_keys = set()
+
+    @classmethod
+    def _get_temp_dir(cls):
+        """Return the temp folder of this session."""
+        if cls._temp_dir is None:
+            cls._temp_dir = tempfile.TemporaryDirectory(
+                prefix=TEMP_DIR_PREFIX, ignore_cleanup_errors=True
+            )
+        return cls._temp_dir.name
 
     @classmethod
     def _save_to_temp_file(cls, image):
@@ -73,7 +129,7 @@ class ImageExporter:
                 extension = f".{image.file_format.lower()}"
 
             with tempfile.NamedTemporaryFile(
-                delete=False, suffix=extension
+                delete=False, suffix=extension, dir=cls._get_temp_dir()
             ) as temp_image:
                 packed.filepath = temp_image.name
                 log(
@@ -143,9 +199,14 @@ class ImageExporter:
             return
         log(f"Unpacking {len(jobs)} packed image(s) in parallel")
 
+        # Create the folder here, not in the worker threads
+        temp_dir = cls._get_temp_dir()
+
         def write_temp(job):
             _key, data, extension = job
-            with tempfile.NamedTemporaryFile(delete=False, suffix=extension) as f:
+            with tempfile.NamedTemporaryFile(
+                delete=False, suffix=extension, dir=temp_dir
+            ) as f:
                 f.write(data)
             return _key, f
 
@@ -174,7 +235,7 @@ class ImageExporter:
                     _ = image.pixels[0]
                 extension = f".{image.file_format.lower()}"
                 with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=extension
+                    delete=False, suffix=extension, dir=cls._get_temp_dir()
                 ) as temp_image:
                     image.save_render(temp_image.name, scene=scene)
                     log(f"Saved generated image '{image.name}' to temp "
@@ -278,13 +339,16 @@ class ImageExporter:
 
     @classmethod
     def cleanup(cls):
-        """Remove cached images."""
+        """Remove cached images (the whole temp folder of this session)."""
         cls.print_skipped_summary()
         for temp_image in cls.temp_images.values():
-            filepath = temp_image.name
             temp_image.close()
-            print("Deleting temporary image:", filepath)
-            os.remove(filepath)
+
+        if cls._temp_dir is not None:
+            print("Deleting temporary folder:", cls._temp_dir.name)
+            cls._temp_dir.cleanup()
+            cls._temp_dir = None
 
         cls.temp_images.clear()
+        cls.temp_generated_images.clear()
         cls.prewarmed_keys.clear()
