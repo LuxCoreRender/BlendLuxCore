@@ -19,6 +19,7 @@ from . import (
     camera,
     debug,
     general,
+    image_planes,
     imagepipeline,
     ior_presets,
     keymaps,
@@ -44,6 +45,7 @@ if _needs_reload:
         camera,
         debug,
         general,
+        image_planes,
         imagepipeline,
         ior_presets,
         keymaps,
@@ -88,6 +90,7 @@ classes = (
     general.LUXCORE_OT_open_website,
     general.LUXCORE_OT_open_website_popup,
     general.LUXCORE_OT_select_object,
+    image_planes.LUXCORE_OT_import_image_planes,
     imagepipeline.LUXCORE_OT_select_crf,
     imagepipeline.LUXCORE_OT_set_raw_view_transform,
     ior_presets.LUXCORE_OT_ior_preset_names,
@@ -143,7 +146,7 @@ classes = (
     world.LUXCORE_OT_create_sun_hemi,
 )
 
-submodules = (lol, keymaps)
+submodules = (lol, keymaps, image_planes)
 
 def register():
     blc_utils.register_module("Operators", classes, submodules)
