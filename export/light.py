@@ -932,7 +932,12 @@ def _define_brightness_and_color(light, definitions):
     normalize_by_color = light.luxcore.normalizebycolor
     gain = None
 
-    if light.luxcore.light_unit == "power":
+    # Sun lights have no unit in the UI, only a gain. Another unit can still be
+    # stored, e.g. when a point light with the Power unit was changed to a sun.
+    # It would replace the gain of the sun with 1.
+    unit = "artistic" if light.type == "SUN" else light.luxcore.light_unit
+
+    if unit == "power":
         efficency = light.luxcore.efficacy
         power = light.luxcore.power
 
@@ -941,7 +946,7 @@ def _define_brightness_and_color(light, definitions):
         else:
             gain = [1, 1, 1]
 
-    elif light.luxcore.light_unit == "lumen":
+    elif unit == "lumen":
         efficency = 1.0
 
         if light.type == "SPOT":
@@ -954,7 +959,7 @@ def _define_brightness_and_color(light, definitions):
         else:
             gain = [1, 1, 1]
     
-    elif light.luxcore.light_unit == "candela":
+    elif unit == "candela":
         efficency = 1.0
 
         if light.type == "SPOT":
@@ -967,7 +972,7 @@ def _define_brightness_and_color(light, definitions):
         else:
             gain = [1, 1, 1]
         
-    elif light.luxcore.light_unit == "artistic":
+    elif unit == "artistic":
         efficency = 0.0
         power = 0.0
         normalize_by_color = False
