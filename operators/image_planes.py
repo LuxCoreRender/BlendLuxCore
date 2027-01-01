@@ -41,6 +41,15 @@ def has_alpha(image):
     return channels not in {1, 3}
 
 
+def decals_supported():
+    """
+    Decals are not implemented yet. The import option shows up by itself as soon
+    as the LuxCore object settings have an "is_decal" property.
+    """
+    object_props = bpy.types.Object.bl_rna.properties["luxcore"].fixed_type
+    return "is_decal" in object_props.properties
+
+
 def get_empty_node_tree(mat):
     node_tree = mat.luxcore.node_tree
     is_shared = any(
@@ -91,6 +100,12 @@ class LUXCORE_OT_import_image_planes(
         ),
     )
 
+    as_decal: BoolProperty(
+        name="Decal",
+        default=False,
+        description="Project the image onto the surfaces behind the plane",
+    )
+
     emit_strength: FloatProperty(
         name="Gain",
         default=1,
@@ -124,6 +139,8 @@ class LUXCORE_OT_import_image_planes(
                 body.prop(self, "sourceless")
             body.prop(self, "use_transparency")
             body.prop(self, "overwrite_material")
+            if decals_supported():
+                body.prop(self, "as_decal")
 
         self.draw_spatial_config(context)
 
@@ -142,6 +159,8 @@ class LUXCORE_OT_import_image_planes(
 
         plane = self.create_image_plane(context, name, img_spec)
         plane.data.materials.append(self.create_material(image, name))
+        if self.as_decal and decals_supported():
+            plane.luxcore.is_decal = True
         return plane
 
     def create_material(self, image, name):
