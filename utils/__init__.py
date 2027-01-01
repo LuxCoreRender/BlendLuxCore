@@ -181,37 +181,33 @@ def calc_view_camera_fit(scene, context):
     The frame is measured with Blender's own view matrix, so this follows the
     rule of the running Blender version without version checks.
     """
-    try:
-        camera = scene.camera
-        region = context.region
-        rv3d = context.region_data
-        render = scene.render
+    camera = scene.camera
+    region = context.region
+    rv3d = context.region_data
+    render = scene.render
 
-        xs = []
-        for corner in camera.data.view_frame(scene=scene):
-            p = rv3d.perspective_matrix @ (camera.matrix_world @ corner).to_4d()
-            if p.w <= 1e-9:
-                return 1.0
-            xs.append(p.x / p.w)
-        measured = (max(xs) - min(xs)) * 0.5 * region.width
+    xs = []
+    for corner in camera.data.view_frame(scene=scene):
+        p = rv3d.perspective_matrix @ (camera.matrix_world @ corner).to_4d()
+        if p.w <= 0:
+            # Corner not in front of the view, the frame can't be measured
+            return 1.0
+        xs.append(p.x / p.w)
+    measured = (max(xs) - min(xs)) * 0.5 * region.width
 
-        zoom = 0.25 * ((math.sqrt(2) + rv3d.view_camera_zoom / 50) ** 2)
-        sensor_fit = camera.data.sensor_fit
-        _, aspect_x, _ = calc_aspect(
-            render.resolution_x * render.pixel_aspect_x,
-            render.resolution_y * render.pixel_aspect_y,
-            sensor_fit,
-        )
-        _, region_aspect_x, _ = calc_aspect(region.width, region.height, sensor_fit)
-        predicted = zoom * (region.width / region_aspect_x) * aspect_x
-        fit = measured / predicted
-    except Exception:
-        return 1.0
+    zoom = 0.25 * ((math.sqrt(2) + rv3d.view_camera_zoom / 50) ** 2)
+    sensor_fit = camera.data.sensor_fit
+    _, aspect_x, _ = calc_aspect(
+        render.resolution_x * render.pixel_aspect_x,
+        render.resolution_y * render.pixel_aspect_y,
+        sensor_fit,
+    )
+    _, region_aspect_x, _ = calc_aspect(region.width, region.height, sensor_fit)
+    predicted = zoom * (region.width / region_aspect_x) * aspect_x
 
-    if not (0.01 < fit < 100) or abs(fit - 1) < 1e-4:
-        return 1.0
-    # Rounded so that the film size does not flicker between redraws
-    return round(fit, 5)
+    # Rounded to hide float noise: exactly 1 up to Blender 5.2, and the film
+    # size does not flicker between redraws
+    return round(measured / predicted, 4)
 
 
 def calc_filmsize(scene, context=None):
