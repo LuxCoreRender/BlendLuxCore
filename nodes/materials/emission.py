@@ -50,6 +50,14 @@ DLS_DISABLED_DESC = (
     "Disable direct light sampling: "
     "Improves rendering performance of highpoly light emitters if they contribute only little light to the scene"
 )
+SOURCELESS_DESC = (
+    "Do not create a light source for each triangle of the mesh. "
+    "The surface still glows and lights the scene, but only when a path hits it. "
+    "Use this option for meshes with a very large number of faces or for background images, "
+    "not for real lamps (they get more noise). "
+    "Importance, DLS and IES are not used. "
+    "Power, Lumen and Candela are per square meter"
+)
 
 
 class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
@@ -178,6 +186,12 @@ class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
         items=dls_type_items,
         default="AUTO",
     )
+    sourceless: BoolProperty(
+        update=utils.node.force_viewport_update,
+        name="No Light Source",
+        default=False,
+        description=SOURCELESS_DESC,
+    )
     # TODO: mapfile and gamma?
 
     def init(self, context):
@@ -204,7 +218,9 @@ class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
             col.prop(self, "gain")
             col.prop(self, "exposure", slider=True)
 
-        layout.prop(self, "importance")
+        col = layout.column()
+        col.active = not self.sourceless
+        col.prop(self, "importance")
 
         lightgroups = context.scene.luxcore.lightgroups
         layout.prop_search(
@@ -220,6 +236,7 @@ class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
 
         # IES Data
         col = layout.column(align=True)
+        col.active = not self.sourceless
         col.prop(self.ies, "use", toggle=True)
 
         if self.ies.use:
@@ -243,7 +260,11 @@ class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
             sub.prop(self.ies, "map_width")
             sub.prop(self.ies, "map_height")
 
-        layout.prop(self, "dls_type")
+        col = layout.column()
+        col.active = not self.sourceless
+        col.prop(self, "dls_type")
+
+        layout.prop(self, "sourceless")
 
     def export_emission(self, exporter, depsgraph, props, definitions):
         """
@@ -306,8 +327,10 @@ class LuxCoreNodeMatEmission(base.LuxCoreNode, bpy.types.Node):
         definitions["emission.id"] = lightgroup_id
         exporter.lightgroup_cache.add(lightgroup_id)
         definitions["emission.directlightsampling.type"] = self.dls_type
+        definitions["emission.sourceless"] = self.sourceless
 
-        if self.ies.use:
+        # The emission map is only used by light sources
+        if self.ies.use and not self.sourceless:
             try:
                 export.light.export_ies(
                     definitions,
