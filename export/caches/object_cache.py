@@ -1,5 +1,6 @@
 import bpy
 import os
+import re
 from array import array
 from functools import lru_cache
 from time import time
@@ -414,6 +415,7 @@ class Duplis:
 
 class ObjectCache2:
     def __init__(self):
+        self.last_frame = None
         self.exported_objects = {}
         # Per-first_run memo of export_material() results (see export_material)
         self._mat_memo = {}
@@ -442,6 +444,7 @@ class ObjectCache2:
         scene_props,
         context,
     ):
+        self.last_frame = depsgraph.scene.frame_current_final
         is_viewport_render = bool(context)
         instances = {}
 
@@ -1252,6 +1255,56 @@ class ObjectCache2:
         self._next_camera_flags = flags
         return objects_changed or flags != self.camera_flags
 
+    def _get_unchanged_data(self, depsgraph):
+        """
+        Return the original meshes that were not edited in this update.
+        Empty if the update is not caused by a material.
+        If a mesh or a modifier is edited, Blender flags the geometry of the
+        object and of its mesh. If a material is edited, it only flags the
+        geometry of the object.
+        """
+        frame = depsgraph.scene.frame_current_final
+        frame_changed = frame != self.last_frame
+        self.last_frame = frame
+        if frame_changed or not depsgraph.id_type_updated("MATERIAL"):
+            return set()
+        return {
+            dg_update.id.original
+            for dg_update in depsgraph.updates
+            if isinstance(dg_update.id, bpy.types.Mesh)
+            and not dg_update.is_updated_geometry
+        }
+
+    def _can_keep_mesh(self, obj, mesh_key, exporter, depsgraph, shape_memo):
+        """
+        True if the exported mesh does not depend on the materials of the object,
+        neither before nor after the edit (no displacement, pointiness etc.)
+        """
+        exported_mesh = self.exported_meshes.get(mesh_key)
+        if not exported_mesh or obj.particle_systems:
+            return False
+
+        # The names are different if a material added a shape
+        own_name = re.compile(re.escape(mesh_key) + r"\d*(i\d+)?")
+        if not all(
+            own_name.fullmatch(mesh_def[0])
+            for mesh_def in exported_mesh.mesh_definitions
+        ):
+            return False
+
+        for slot in obj.material_slots:
+            node_tree = slot.material and slot.material.original.luxcore.node_tree
+            if not node_tree:
+                continue
+            key = node_tree.as_pointer()
+            if key not in shape_memo:
+                shape_memo[key] = define_shapes(
+                    "", node_tree, exporter, depsgraph, pyluxcore.Properties()
+                )
+            if shape_memo[key]:
+                return False
+        return True
+
     def update(self, exporter, depsgraph, luxcore_scene, scene_props, context):
         is_viewport_render = bool(context)
         # Visibility changes can also request an update without a scene edit.
@@ -1284,6 +1337,11 @@ class ObjectCache2:
                 ):
                     self._drop_own_geometry(dg_update.id.original.as_pointer())
 
+        # Editing a material also flags the geometry of all objects that use it
+        unchanged_data = self._get_unchanged_data(depsgraph)
+        shape_memo = {}
+        updated_materials = set()
+
         # Geometry updates (mesh edit, modifier edit etc.)
         if depsgraph.id_type_updated("OBJECT"):
             for dg_update in depsgraph.updates:
@@ -1304,6 +1362,29 @@ class ObjectCache2:
                                 self.exported_hair.pop(obj_key, None)
                         else:
                             mesh_key = self._get_mesh_key(obj, use_instancing)
+
+                            if (
+                                unchanged_data
+                                and obj.original.data in unchanged_data
+                                and self._can_keep_mesh(
+                                    obj, mesh_key, exporter, depsgraph, shape_memo
+                                )
+                            ):
+                                # Blender does not always report the edited
+                                # material, so update all materials of the object
+                                for mat_index in range(len(obj.material_slots)):
+                                    mat_name, mat_props, _ = export_material(
+                                        obj,
+                                        mat_index,
+                                        exporter,
+                                        depsgraph,
+                                        is_viewport_render,
+                                        memo=self._mat_memo,
+                                    )
+                                    if mat_name not in updated_materials:
+                                        updated_materials.add(mat_name)
+                                        scene_props.Set(mat_props)
+                                continue
 
                             # if mesh_key not in self.exported_meshes:
                             # TODO this can happen if a deforming modifier is added
