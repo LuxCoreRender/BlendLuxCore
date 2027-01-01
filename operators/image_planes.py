@@ -12,9 +12,11 @@ from .utils import make_nodetree_name
 
 
 # The file dialog, plane size and alignment are taken from the "Mesh Plane"
-# operator of Blender. Do not inherit from the operator itself: registering a
-# subclass disables the operator of Blender (its poll fails), also in all other
-# render engines.
+# operator of Blender (bl_operators/image_as_planes.py, by the Blender Authors,
+# originally the "Import Images as Planes" add-on). They are used at runtime,
+# not copied.
+# Do not inherit from the operator itself: registering a subclass disables the
+# operator of Blender (its poll fails), also in all other render engines.
 MeshPlaneMixin = type("MeshPlaneMixin", (), {
     name: value
     for name, value in vars(IMAGE_OT_import_as_mesh_planes).items()
